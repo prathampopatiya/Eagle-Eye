@@ -1023,9 +1023,16 @@ module_bruteforce() {
     HTTPX_BIN="httpx"
   fi
   if [[ -n "$HTTPX_BIN" ]]; then
-    info "Probing live hosts with httpx..."
-    cat "$FINAL_SUBS" | "$HTTPX_BIN" -silent -threads "${THREADS}" \
-      | strip_ansi | tee "${SUB_PATH}/live-hosts.txt" | anew "$FINAL_URLS" || true
+    info "Probing live hosts with httpx (status-code + title)..."
+    # -status-code and -title give the UI the '[200]' and page title it needs.
+    # live-hosts.txt stores the rich lines (url [status] [title]);
+    # FINAL_URLS gets only the clean URL (no brackets) so other tools aren't confused.
+    cat "$FINAL_SUBS" \
+      | "$HTTPX_BIN" -silent -threads "${THREADS}" -status-code -title \
+      | strip_ansi \
+      | tee "${SUB_PATH}/live-hosts.txt" \
+      | awk '{print $1}' \
+      | anew "$FINAL_URLS" || true
   else
     warn "ProjectDiscovery httpx not found — using curl-based probing..."
     while IFS= read -r sub; do
@@ -1033,7 +1040,10 @@ module_bruteforce() {
       local code
       code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "https://${sub}" 2>/dev/null || true)
       if [[ "$code" =~ ^[23] ]]; then
-        echo "https://${sub}" | tee -a "${SUB_PATH}/live-hosts.txt" | anew "$FINAL_URLS" || true
+        # Write 'url [code]' format so the UI can parse the status
+        printf 'https://%s [%s]\n' "$sub" "$code" \
+          | tee -a "${SUB_PATH}/live-hosts.txt" > /dev/null || true
+        echo "https://${sub}" | anew "$FINAL_URLS" || true
       fi
     done < "$FINAL_SUBS"
   fi
@@ -1103,17 +1113,34 @@ module_resolve() {
 module_vhost() {
   section "Vhost Bruteforce"
   local DOMAIN_IP
-  DOMAIN_IP=$(dig +short "$DOMAIN" 2>/dev/null | head -1)
+  # Filter to a real IPv4 address -- dig can return CNAMEs before IPs which
+  # would cause ffuf to reject the URL and print its help menu.
+  DOMAIN_IP=$(dig +short "$DOMAIN" 2>/dev/null \
+    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+
   if need_tool ffuf && [[ -n "$DOMAIN_IP" ]]; then
-    run "ffuf -w '${WL_VHOST}' -u 'http://${DOMAIN_IP}' \
-      -H 'Host: FUZZ.${ROOT_DOMAIN}' -t ${THREADS} \
+    info "ffuf vhost bruteforce against ${DOMAIN_IP} (Host: FUZZ.${ROOT_DOMAIN})"
+    # Call ffuf directly (not via run/eval) to avoid nested-quoting issues.
+    # -noninteractive is required in ffuf v2.x when there is no TTY -- without
+    # it the interactive console detects no terminal and exits with the help menu.
+    ffuf \
+      -w "${WL_VHOST}" \
+      -u "http://${DOMAIN_IP}" \
+      -H "Host: FUZZ.${ROOT_DOMAIN}" \
+      -t "${THREADS}" \
       -mc 200,301,302,401,403 \
-      -o '${VHOST_PATH}/ffuf-vhosts.json' -of json -s 2>/dev/null" || true
+      -o "${VHOST_PATH}/ffuf-vhosts.json" \
+      -of json \
+      -noninteractive \
+      -s \
+      2>/dev/null || true
     jq -r '.results[].input.FUZZ' "${VHOST_PATH}/ffuf-vhosts.json" 2>/dev/null \
       | sed "s/$/.${ROOT_DOMAIN}/" | anew "$FINAL_VHOSTS" || true
   elif need_tool gobuster; then
     run "gobuster vhost -u 'https://${DOMAIN}' -w '${WL_VHOST}' \
-      -t ${THREADS} -o '${FINAL_VHOSTS}'"
+      -t ${THREADS} --append-domain -o '${FINAL_VHOSTS}'"
+  else
+    warn "Neither ffuf nor gobuster available -- skipping vhost bruteforce."
   fi
   success "Vhost done → ${FINAL_VHOSTS}"
 }
@@ -1122,8 +1149,15 @@ module_takeover() {
   section "Subdomain Takeover (subjack)"
   need_tool subjack || return
   local TMP="${SUB_PATH}/subjack-raw.txt"
-  run "subjack -w '${FINAL_SUBS}' -a -ssl -t ${THREADS} -v \
-    -o '${TMP}' -c '${SUBJACK_FP}'" || true
+  local CMD="subjack -w '${FINAL_SUBS}' -a -ssl -t ${THREADS} -v -o '${TMP}'"
+
+  if [[ -f "$SUBJACK_FP" ]] && subjack -h 2>&1 | grep -q -- '-c'; then
+    CMD+=" -c '${SUBJACK_FP}'"
+  elif [[ -f "$SUBJACK_FP" ]]; then
+    warn "subjack does not support the -c flag in this environment; using built-in fingerprints."
+  fi
+
+  run "$CMD" || true
   grep -v 'Not Vulnerable' "$TMP" 2>/dev/null | anew "$FINAL_TAKEOVER" || true
   [[ -f "$TMP" ]] && rm -f "$TMP"
   success "Takeover done → ${FINAL_TAKEOVER}"

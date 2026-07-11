@@ -971,8 +971,8 @@ body {
           <span class="metric-value" id="val-subdomains">0</span>
           <div class="metric-stripe"></div>
         </div>
-        <div class="metric-card low">
-          <span class="metric-label">Live Hosts</span>
+        <div class="metric-card low" style="cursor:pointer;" onclick="showLiveHostsPanel()" title="Click to see live host list">
+          <span class="metric-label">Live Hosts ↗</span>
           <span class="metric-value" id="val-live">0</span>
           <div class="metric-stripe"></div>
         </div>
@@ -1019,6 +1019,25 @@ body {
             <div style="display:flex; justify-content:space-between;"><span>Leaked Tokens:</span><span id="val-secrets" style="font-family:var(--font-mono);">0</span></div>
             <div style="display:flex; justify-content:space-between;"><span>Sub Takeovers:</span><span id="val-takeover" style="font-family:var(--font-mono);">0</span></div>
           </div>
+        </div>
+      </div>
+
+      <!-- Live Hosts Panel (shown when metric card is clicked) -->
+      <div class="column-card" id="liveHostsPanel" style="margin-top: 20px; display: none;">
+        <div class="card-title" style="margin-bottom: 8px;">
+          Live Host Inventory
+          <span style="font-size:11px; font-weight:400; color:var(--text-muted); cursor:pointer;" onclick="document.getElementById('liveHostsPanel').style.display='none'">[hide]</span>
+        </div>
+        <div style="margin-bottom: 10px;">
+          <input type="text" class="search-field" id="liveHostSearch" placeholder="Filter hosts..." oninput="filterLiveHosts()" style="max-width:320px;">
+        </div>
+        <div class="table-viewport">
+          <table class="data-table">
+            <thead>
+              <tr><th>Host</th><th>Status</th><th>Page Title</th><th>Open</th></tr>
+            </thead>
+            <tbody id="liveHostsBody"><tr><td colspan="4" style="text-align:center; padding:16px; color:var(--text-muted);">Loading...</td></tr></tbody>
+          </table>
         </div>
       </div>
 
@@ -1069,7 +1088,7 @@ body {
                 <tr>
                   <th>Subdomain Host</th>
                   <th>HTTP Code</th>
-                  <th>Size</th>
+                  <th>Page Title</th>
                   <th>Server</th>
                   <th>Identified Stack</th>
                   <th>Target IP Address</th>
@@ -1440,17 +1459,20 @@ body {
         return;
       }
       body.innerHTML = data.map(sub => {
+        // status arrives as int or null from server.py — parseInt handles both
+        const code = parseInt(sub.status, 10);
         let codeClass = 'status-dead';
-        if (sub.status >= 200 && sub.status < 300) codeClass = 'status-2xx';
-        else if (sub.status >= 300 && sub.status < 400) codeClass = 'status-3xx';
-        else if (sub.status >= 400 && sub.status < 500) codeClass = 'status-4xx';
-        else if (sub.status >= 500) codeClass = 'status-5xx';
-        
+        if (code >= 200 && code < 300) codeClass = 'status-2xx';
+        else if (code >= 300 && code < 400) codeClass = 'status-3xx';
+        else if (code >= 400 && code < 500) codeClass = 'status-4xx';
+        else if (code >= 500) codeClass = 'status-5xx';
+        const statusLabel = isNaN(code) ? 'DEAD' : code;
+        const titleText = sub.title || (code ? '' : '—');
         return `
           <tr onclick="clickSubdomain('${sub.host}')">
             <td><span style="font-weight:600; color:var(--accent-color);">${sub.host}</span></td>
-            <td><span class="status-pill ${codeClass}">${sub.status || 'DEAD'}</span></td>
-            <td style="font-family:var(--font-mono); font-size:12px;">${sub.length || '-'}</td>
+            <td><span class="status-pill ${codeClass}">${statusLabel}</span></td>
+            <td style="font-size:12px; color:var(--text-muted); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${titleText}</td>
             <td style="color:var(--text-muted); font-size:13px;">${sub.server || '-'}</td>
             <td>${sub.tech ? `<span style="font-size:11px; background:rgba(255,255,255,0.04); padding:2px 6px; border-radius:4px; font-family:var(--font-mono);">${sub.tech}</span>` : '-'}</td>
             <td style="font-family:var(--font-mono); font-size:12px; color:var(--text-muted);">${sub.ip || '-'}</td>
@@ -1477,6 +1499,54 @@ body {
         return matchesQuery && matchesStatus;
       });
       renderSubdomainsRows(filtered);
+    }
+
+    // Live Hosts Panel (overview page)
+    let liveHostsAll = [];
+    async function showLiveHostsPanel() {
+      const panel = document.getElementById('liveHostsPanel');
+      panel.style.display = 'block';
+      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (liveHostsAll.length > 0) { renderLiveHostsTable(liveHostsAll); return; }
+      if (!activeProject) return;
+      try {
+        const res = await fetch(`/api/subdomains?workflow=${encodeURIComponent(activeProject)}`);
+        const result = await res.json();
+        // Only show hosts that have a status code (i.e., responded to HTTP)
+        liveHostsAll = (result.data || []).filter(s => s.status !== null && s.status !== undefined);
+        renderLiveHostsTable(liveHostsAll);
+      } catch (err) {
+        document.getElementById('liveHostsBody').innerHTML = `<tr><td colspan="4" style="color:var(--critical); padding:16px;">Failed to load live hosts.</td></tr>`;
+      }
+    }
+
+    function renderLiveHostsTable(data) {
+      const body = document.getElementById('liveHostsBody');
+      if (!data.length) {
+        body.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:16px; color:var(--text-muted);">No live hosts found yet. Run recon with --enum first.</td></tr>`;
+        return;
+      }
+      body.innerHTML = data.map(h => {
+        const code = parseInt(h.status, 10);
+        let cls = 'status-dead';
+        if (code >= 200 && code < 300) cls = 'status-2xx';
+        else if (code >= 300 && code < 400) cls = 'status-3xx';
+        else if (code >= 400 && code < 500) cls = 'status-4xx';
+        else if (code >= 500) cls = 'status-5xx';
+        return `<tr>
+          <td style="font-weight:600; color:var(--accent-color); font-family:var(--font-mono);">${h.host}</td>
+          <td><span class="status-pill ${cls}">${isNaN(code) ? 'DEAD' : code}</span></td>
+          <td style="font-size:12px; color:var(--text-muted); max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${h.title || ''}</td>
+          <td><a href="${h.url}" target="_blank" style="color:var(--accent-color); font-size:12px;">↗</a></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function filterLiveHosts() {
+      const q = document.getElementById('liveHostSearch').value.toLowerCase();
+      renderLiveHostsTable(liveHostsAll.filter(h =>
+        h.host.toLowerCase().includes(q) || (h.title || '').toLowerCase().includes(q)
+      ));
     }
 
     // Subdomain Details Drawer (SpiderSuite layout)

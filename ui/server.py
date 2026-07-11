@@ -175,19 +175,75 @@ def list_workflows(base):
     return sorted([str(p) for p in rd.iterdir() if p.is_dir()])
 
 # ── API dispatch ──────────────────────────────────────────────────────────────
+def parse_live_hosts_txt(path):
+    """
+    Parse live-hosts.txt which httpx writes as:
+      https://host [STATUS] [Page Title]
+    Returns a dict keyed by bare hostname → {status, title, url}.
+    """
+    result = {}
+    for raw in lines(path):
+        # Extract URL (first token)
+        parts = raw.split()
+        if not parts:
+            continue
+        url = parts[0]
+        # Extract first [NNN] status code
+        status = None
+        m = re.search(r'\[(\d{3})\]', raw)
+        if m:
+            status = int(m.group(1))
+        # Extract page title — last bracketed group that isn't a 3-digit code
+        title = ''
+        brackets = re.findall(r'\[([^\]]+)\]', raw)
+        for b in brackets:
+            if not re.match(r'^\d{3}$', b):
+                title = b
+                break
+        # Derive bare hostname from URL
+        host_m = re.search(r'https?://([^/\s]+)', url)
+        host = host_m.group(1) if host_m else url
+        result[host] = {'status': status, 'title': title, 'url': url}
+    return result
+
 def api_subdomains(wf):
     d = Path(wf)
-    # Try rich httpx JSON first
+    # Try rich httpx JSON first (httpx -json output)
     rich = parse_httpx_json(d/'subdomains'/'httpx-output.json')
     if not rich:
         rich = parse_httpx_json(d/'subdomains'/'live-httpx.json')
-    if rich: return {'data': rich, 'source': 'httpx'}
-    # Fallback: plain text
-    live = set(lines(d/'subdomains'/'live-hosts.txt'))
+    if rich:
+        return {'data': rich, 'source': 'httpx'}
+
+    # Parse live-hosts.txt: now has 'url [STATUS] [title]' format
+    live_map = parse_live_hosts_txt(d/'subdomains'/'live-hosts.txt')
+
+    all_subs = lines(d/'subdomains'/'final-subdomains.txt')
     data = []
-    for h in lines(d/'subdomains'/'final-subdomains.txt'):
-        data.append({'host': h, 'url': f'https://{h}', 'status': 200 if h in live else 0,
-                     'title': '', 'ip': '', 'server': '', 'tech': '', 'length': 0, 'cdn': False})
+    for h in all_subs:
+        info = live_map.get(h, {})
+        status = info.get('status')   # int or None
+        data.append({
+            'host':   h,
+            'url':    info.get('url', f'https://{h}'),
+            'status': status,          # None → shown as DEAD in UI
+            'title':  info.get('title', ''),
+            'ip':     '',
+            'server': '',
+            'tech':   '',
+            'length': 0,
+            'cdn':    False,
+        })
+    # Also include any live hosts not in final-subdomains.txt
+    for host, info in live_map.items():
+        if not any(r['host'] == host for r in data):
+            data.append({
+                'host':   host,
+                'url':    info.get('url', f'https://{host}'),
+                'status': info.get('status'),
+                'title':  info.get('title', ''),
+                'ip': '', 'server': '', 'tech': '', 'length': 0, 'cdn': False,
+            })
     return {'data': data, 'source': 'plain'}
 
 def api_urls(wf):
