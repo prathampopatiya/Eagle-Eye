@@ -36,9 +36,9 @@ section() {
 }
 skip() { echo -e "${YELLOW}[~]${NC} Already scanned — skipping: $*"; }
 
-HOME_DIR="/home/pratham"
-RECON_DIR="${HOME_DIR}/Recon"
-SECLISTS="/usr/share/wordlists/SecLists"
+HOME_DIR="${HOME}"
+RECON_DIR="${HOME_DIR}/Recon/tools"
+SECLISTS="${HOME_DIR}/Recon/wordlists/SecLists"
 
 CORSSCANNER="${RECON_DIR}/CORScanner/cors_scan.py"
 DIRSEARCH="${RECON_DIR}/dirsearch/dirsearch.py"
@@ -50,7 +50,7 @@ NUCLEI_TPL="${RECON_DIR}/nuclei-templates"
 GITGRABER="${RECON_DIR}/gitGraber/gitGraber.py"
 GITHOUND="${RECON_DIR}/git-hound"
 SUBJACK_FP="${RECON_DIR}/subjack/fingerprints.json"
-AWS_WL="${RECON_DIR}/aws-s3-bucket-wordlist/list.txt"
+AWS_WL="${HOME_DIR}/Recon/wordlists/aws-s3-buckets.txt"
 ALTDNS="${RECON_DIR}/altdns"
 DVCS_RIPPER="${RECON_DIR}/dvcs-ripper"
 
@@ -59,6 +59,9 @@ WL_SUBS_5K="${SECLISTS}/Discovery/DNS/subdomains-top1million-5000.txt"
 WL_DIR_MED="${SECLISTS}/Discovery/Web-Content/raft-medium-directories.txt"
 WL_PASSWD="${SECLISTS}/Passwords/Common-Credentials/10-million-password-list-top-1000.txt"
 GITHUB_WL="${RECON_DIR}/gitGraber/wordlists/keywords.txt"
+
+# ── Workflow output base ─────────────────────────────────────
+WORKFLOW_BASE="${HOME_DIR}/Recon/workflows"
 
 DOMAIN=""
 COMPANY=""
@@ -92,6 +95,27 @@ DO_TECH=false;     DO_ORIGIN=false;      DO_CACHE=false;   DO_REDIRECT=false
 DO_TRAVERSAL=false; DO_JWT=false;        DO_REALTIME=false; DO_TLS=false
 DO_FULL=false;     DO_FULL_ENUM=false; DO_FULL_WEB=false
 DO_FULL_ENDPOINT=false; DO_FULL_EXPLOIT=false
+
+# ── New modules ───────────────────────────────────────────────────
+DO_OSINT=false        # Full OSINT suite (emails, dorks, cloud, SPF/DMARC)
+DO_EMAILS=false       # Email enumeration / leak search
+DO_DORKS=false        # Google/GitHub dork generation
+DO_SPOOF=false        # SPF/DMARC spoofability
+DO_CLOUD=false        # Cloud storage enum (S3/GCS/Azure)
+DO_SQLI=false         # SQLMap scan on param URLs
+DO_SSTI=false         # SSTI detection
+DO_SMUGGLING=false    # HTTP request smuggling
+DO_WEBCACHE=false     # Web cache poisoning
+DO_FUZZ=false         # Directory + param fuzzing with ffuf
+DO_KATANA=false       # Katana crawler
+DO_SUBJS=false        # subjs — JS-based subdomain extraction
+
+# ── Proxy & header runtime vars ───────────────────────────────────
+# These can also be set in eagle-eye.cfg
+PROXY_URL="${PROXY_URL:-}"
+PROXY_INSECURE="${PROXY_INSECURE:-true}"
+CUSTOM_HEADER="${CUSTOM_HEADER:-User-Agent: Mozilla/5.0 (Eagle-Eye/3.0) ReconBot}"
+SHOW_COMMANDS="${SHOW_COMMANDS:-false}"
 
 usage() {
 cat << EOF
@@ -208,66 +232,93 @@ exit 0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -d|--domain)       DOMAIN="$2";     shift 2 ;;
-    -c|--company)      COMPANY="$2";    shift 2 ;;
-    -o|--output)       OUTPUT_DIR="$2"; shift 2 ;;
-    -t|--threads)      THREADS="$2";    shift 2 ;;
-    --all)             ALL_SUBS=true;   shift ;;
-    --w-subs)          WORDLIST="$2";   shift 2 ;;
-    --w-vhost)         WL_VHOST="$2";   shift 2 ;;
-    --w-fuzz)          WL_FUZZ="$2";    shift 2 ;;
-    --w-passwd)        WL_PASS="$2";    shift 2 ;;
-    --w-aws)           WL_AWS="$2";     shift 2 ;;
-    --w-github)        WL_GITHUB="$2";  shift 2 ;;
+    -d|--domain)       DOMAIN="$2";       shift 2 ;;
+    -c|--company)      COMPANY="$2";      shift 2 ;;
+    -o|--output)       OUTPUT_DIR="$2";   shift 2 ;;
+    -t|--threads)      THREADS="$2";      shift 2 ;;
+    --all)             ALL_SUBS=true;     shift ;;
+    # ── Proxy & header flags ──────────────────────────────────────
+    --proxy)           PROXY_URL="$2";    shift 2 ;;
+    --header)          CUSTOM_HEADER="$2"; shift 2 ;;
+    --no-proxy)        PROXY_URL="";      shift ;;
+    # ── Config file override ──────────────────────────────────────
+    --config)          source "$2";       shift 2 ;;
+    # ── Wordlists ─────────────────────────────────────────────────
+    --w-subs)          WORDLIST="$2";     shift 2 ;;
+    --w-vhost)         WL_VHOST="$2";     shift 2 ;;
+    --w-fuzz)          WL_FUZZ="$2";      shift 2 ;;
+    --w-passwd)        WL_PASS="$2";      shift 2 ;;
+    --w-aws)           WL_AWS="$2";       shift 2 ;;
+    --w-github)        WL_GITHUB="$2";    shift 2 ;;
+    # ── Workflow shortcuts ────────────────────────────────────────
     --full)            DO_FULL=true;          shift ;;
     --enum)            DO_FULL_ENUM=true;     shift ;;
     --web-host)        DO_FULL_WEB=true;      shift ;;
     --endpoint)        DO_FULL_ENDPOINT=true; shift ;;
     --exploit)         DO_FULL_EXPLOIT=true;  shift ;;
-    --shodan)          DO_SHODAN=true;  shift ;;
-    --censys)          DO_CENSYS=true;  shift ;;
-    --info)            DO_INFO=true;    shift ;;
-    --brt)             DO_BRT=true;     shift ;;
-    --gen)             DO_GEN=true;     shift ;;
-    --resolve)         DO_RESOLVE=true; shift ;;
-    --vhost)           DO_VHOST=true;   shift ;;
-    --ports)           DO_PORTS=true;   shift ;;
-    --dns)             DO_DNS=true;     shift ;;
-    --takeover)        DO_TAKEOVER=true; shift ;;
-    --passive)         DO_PASSIVE=true; shift ;;
-    --cors)            DO_CORS=true;    shift ;;
-    --crlf)            DO_CRLF=true;    shift ;;
-    --visual)          DO_VISUAL=true;  shift ;;
-    --waf)             DO_WAF=true;     shift ;;
-    --xss)             DO_XSS=true;     shift ;;
-    --ssrf)            DO_SSRF=true;    shift ;;
-    --known)           DO_KNOWN=true;   shift ;;
-    --spider)          DO_SPIDER=true;  shift ;;
-    --broken)          DO_BROKEN=true;  shift ;;
-    --params)          DO_PARAMS=true;  shift ;;
-    --dir)             DO_DIR=true;     shift ;;
-    --aws)             DO_AWS=true;     shift ;;
-    --github)          DO_GITHUB=true;  shift ;;
-    --js)              DO_JS=true;      shift ;;
-    --dvcs)            DO_DVCS=true;    shift ;;
-    --apidocs)         DO_APIDOCS=true; shift ;;
+    # ── Intel ─────────────────────────────────────────────────────
+    --shodan)          DO_SHODAN=true;    shift ;;
+    --censys)          DO_CENSYS=true;    shift ;;
+    --info)            DO_INFO=true;      shift ;;
+    --ports)           DO_PORTS=true;     shift ;;
+    # ── Subdomain enumeration ────────────────────────────────────
+    --brt)             DO_BRT=true;       shift ;;
+    --gen)             DO_GEN=true;       shift ;;
+    --resolve)         DO_RESOLVE=true;   shift ;;
+    --vhost)           DO_VHOST=true;     shift ;;
+    --dns)             DO_DNS=true;       shift ;;
+    --takeover)        DO_TAKEOVER=true;  shift ;;
+    --passive)         DO_PASSIVE=true;   shift ;;
+    # ── Web scans ────────────────────────────────────────────────
+    --cors)            DO_CORS=true;      shift ;;
+    --crlf)            DO_CRLF=true;      shift ;;
+    --visual)          DO_VISUAL=true;    shift ;;
+    --waf)             DO_WAF=true;       shift ;;
+    --xss)             DO_XSS=true;       shift ;;
+    --ssrf)            DO_SSRF=true;      shift ;;
+    --tech)            DO_TECH=true;      shift ;;
+    --origin)          DO_ORIGIN=true;    shift ;;
+    --cache)           DO_CACHE=true;     shift ;;
+    # ── URL & param discovery ────────────────────────────────────
+    --known)           DO_KNOWN=true;     shift ;;
+    --spider)          DO_SPIDER=true;    shift ;;
+    --broken)          DO_BROKEN=true;    shift ;;
+    --params)          DO_PARAMS=true;    shift ;;
+    --katana)          DO_KATANA=true;    shift ;;
+    --subjs)           DO_SUBJS=true;     shift ;;
+    # ── Content discovery ────────────────────────────────────────
+    --dir)             DO_DIR=true;       shift ;;
+    --fuzz)            DO_FUZZ=true;      shift ;;
+    --aws)             DO_AWS=true;       shift ;;
+    --github)          DO_GITHUB=true;    shift ;;
+    --js)              DO_JS=true;        shift ;;
+    --dvcs)            DO_DVCS=true;      shift ;;
+    --apidocs)         DO_APIDOCS=true;   shift ;;
     --debug-params)    DO_DEBUGPARAMS=true; shift ;;
-    --headers)         DO_HEADERS=true; shift ;;
-    --tech)            DO_TECH=true;    shift ;;
-    --origin)          DO_ORIGIN=true;  shift ;;
-    --cache)           DO_CACHE=true;   shift ;;
-    --redirect)        DO_REDIRECT=true; shift ;;
+    --headers)         DO_HEADERS=true;   shift ;;
+    # ── Exploits ─────────────────────────────────────────────────
+    --nuclei)          DO_NUCLEI=true;    shift ;;
+    --redirect)        DO_REDIRECT=true;  shift ;;
     --traversal)       DO_TRAVERSAL=true; shift ;;
-    --jwt)             DO_JWT=true;     shift ;;
-    --realtime)        DO_REALTIME=true; shift ;;
-    --tls)             DO_TLS=true;     shift ;;
-    --nuclei)          DO_NUCLEI=true;  shift ;;
-    --changeme)        DO_CHANGEME=true; shift ;;
-    --wpscan)          DO_WPSCAN=true;  shift ;;
-    --joom)            DO_JOOM=true;    shift ;;
-    --apache)          DO_APACHE=true;  shift ;;
-    --backups)         DO_BACKUPS=true; shift ;;
-    --denied)          DO_DENIED=true;  shift ;;
+    --jwt)             DO_JWT=true;       shift ;;
+    --realtime)        DO_REALTIME=true;  shift ;;
+    --tls)             DO_TLS=true;       shift ;;
+    --changeme)        DO_CHANGEME=true;  shift ;;
+    --wpscan)          DO_WPSCAN=true;    shift ;;
+    --joom)            DO_JOOM=true;      shift ;;
+    --apache)          DO_APACHE=true;    shift ;;
+    --backups)         DO_BACKUPS=true;   shift ;;
+    --denied)          DO_DENIED=true;    shift ;;
+    --sqli)            DO_SQLI=true;      shift ;;
+    --ssti)            DO_SSTI=true;      shift ;;
+    --smuggling)       DO_SMUGGLING=true; shift ;;
+    --webcache)        DO_WEBCACHE=true;  shift ;;
+    # ── OSINT ────────────────────────────────────────────────────
+    --osint)           DO_OSINT=true;     shift ;;
+    --emails)          DO_EMAILS=true;    shift ;;
+    --dorks)           DO_DORKS=true;     shift ;;
+    --spoof)           DO_SPOOF=true;     shift ;;
+    --cloud)           DO_CLOUD=true;     shift ;;
     -h|--help)         usage ;;
     *) error "Unknown option: $1"; usage ;;
   esac
@@ -282,8 +333,89 @@ need_tool() {
 }
 
 run() {
-  info "CMD: $*"
+  [[ "${SHOW_COMMANDS:-false}" == "true" ]] && info "CMD: $*"
   eval "$@" || warn "Non-zero exit (continuing): $*"
+}
+
+# ── Proxy helpers ─────────────────────────────────────────────────
+# Returns proxy flags for curl/wget style tools
+curl_proxy_args() {
+  if [[ -n "${PROXY_URL:-}" ]]; then
+    local args="--proxy '${PROXY_URL}'"
+    [[ "${PROXY_INSECURE:-true}" == "true" ]] && args+=' -k'
+    echo "$args"
+  fi
+}
+
+# Returns proxy flags for httpx
+httpx_proxy_args() {
+  [[ -n "${PROXY_URL:-}" ]] && echo "-http-proxy '${PROXY_URL}'" || echo ''
+}
+
+# Returns proxy flags for ffuf
+ffuf_proxy_args() {
+  [[ -n "${PROXY_URL:-}" ]] && echo "-x '${PROXY_URL}'" || echo ''
+}
+
+# Returns proxy flags for nuclei
+nuclei_proxy_args() {
+  [[ -n "${PROXY_URL:-}" ]] && echo "-proxy '${PROXY_URL}'" || echo ''
+}
+
+# Returns proxy flags for dalfox
+dalfox_proxy_args() {
+  [[ -n "${PROXY_URL:-}" ]] && echo "--proxy '${PROXY_URL}'" || echo ''
+}
+
+# Returns -H flags for httpx from CUSTOM_HEADER (semicolon-separated)
+httpx_header_args() {
+  local hdr="${CUSTOM_HEADER:-}"
+  [[ -z "$hdr" ]] && return
+  # Split on semicolons and emit one -H per header
+  while IFS=';' read -ra parts; do
+    for part in "${parts[@]}"; do
+      part="${part## }"; part="${part%% }"
+      [[ -n "$part" ]] && printf " -H '%s'" "$part"
+    done
+  done <<< "$hdr"
+}
+
+# Returns --header flags for ffuf
+ffuf_header_args() {
+  local hdr="${CUSTOM_HEADER:-}"
+  [[ -z "$hdr" ]] && return
+  while IFS=';' read -ra parts; do
+    for part in "${parts[@]}"; do
+      part="${part## }"; part="${part%% }"
+      [[ -n "$part" ]] && printf " -H '%s'" "$part"
+    done
+  done <<< "$hdr"
+}
+
+# Returns -H flags for nuclei
+nuclei_header_args() {
+  local hdr="${CUSTOM_HEADER:-}"
+  [[ -z "$hdr" ]] && return
+  while IFS=';' read -ra parts; do
+    for part in "${parts[@]}"; do
+      part="${part## }"; part="${part%% }"
+      [[ -n "$part" ]] && printf " -H '%s'" "$part"
+    done
+  done <<< "$hdr"
+}
+
+# Print active proxy/header config at startup
+print_proxy_config() {
+  echo ""
+  if [[ -n "${PROXY_URL:-}" ]]; then
+    echo -e "  ${CYAN}Proxy${NC}   : ${BOLD}${PROXY_URL}${NC}  (insecure=${PROXY_INSECURE})"
+  else
+    echo -e "  ${CYAN}Proxy${NC}   : ${YELLOW}disabled${NC}"
+  fi
+  if [[ -n "${CUSTOM_HEADER:-}" ]]; then
+    echo -e "  ${CYAN}Header${NC}  : ${BOLD}${CUSTOM_HEADER}${NC}"
+  fi
+  echo ""
 }
 
 # Strip ANSI escape codes from piped data
@@ -403,7 +535,7 @@ validate() {
 }
 
 setup_output() {
-  local default_out="${RECON_DIR}/workflows/${COMPANY_SAFE}"
+  local default_out="${WORKFLOW_BASE}/${COMPANY_SAFE}"
 
   if [[ -z "$OUTPUT_DIR" ]]; then
     echo ""
@@ -2008,6 +2140,407 @@ print_summary() {
   success "Happy hunting! 🎯"
 }
 
+# ══════════════════════════════════════════════════════════════════
+#  NEW MODULES — Added in Eagle Eye v3.0
+# ══════════════════════════════════════════════════════════════════
+
+module_emails() {
+  section "OSINT — Email Enumeration"
+  local out="${INFO_PATH}/osint"
+  mkdir -p "$out"
+
+  # theHarvester — emails from public sources
+  if need_tool theHarvester; then
+    info "Running theHarvester for ${ROOT_DOMAIN}..."
+    run "theHarvester -d '${ROOT_DOMAIN}' -b all -f '${out}/theharvester' 2>/dev/null || true"
+    [[ -f "${out}/theharvester.html" ]] && success "theHarvester output → ${out}/"
+  fi
+
+  # emailfinder via curl
+  info "Searching for emails via crt.sh certificate data..."
+  curl -s "https://crt.sh/?q=%25@${ROOT_DOMAIN}&output=json" 2>/dev/null \
+    | python3 -c "import sys,json,re; data=sys.stdin.read()
+for m in re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', data):
+  print(m)" 2>/dev/null \
+    | sort -u | anew "${out}/emails-found.txt" || true
+
+  local email_count
+  email_count=$(wc -l < "${out}/emails-found.txt" 2>/dev/null | tr -d ' ')
+  success "Email enumeration done — ${email_count} emails → ${out}/"
+}
+
+module_dorks() {
+  section "OSINT — Google / GitHub Dorks"
+  local out="${INFO_PATH}/osint/dorks"
+  mkdir -p "$out"
+
+  # Generate google dork URLs (manual review required)
+  cat > "${out}/google-dorks.txt" << DORKS
+site:${ROOT_DOMAIN} filetype:pdf
+site:${ROOT_DOMAIN} filetype:xlsx OR filetype:docx OR filetype:csv
+site:${ROOT_DOMAIN} inurl:admin OR inurl:login OR inurl:dashboard
+site:${ROOT_DOMAIN} inurl:api OR inurl:swagger OR inurl:graphql
+site:${ROOT_DOMAIN} inurl:backup OR inurl:config OR inurl:.env
+site:${ROOT_DOMAIN} "password" OR "secret" OR "api_key" OR "token"
+site:${ROOT_DOMAIN} inurl:debug OR inurl:test OR inurl:staging
+site:pastebin.com "${ROOT_DOMAIN}"
+site:github.com "${ROOT_DOMAIN}" password OR secret OR apikey
+inurl:"${ROOT_DOMAIN}" ext:log OR ext:txt OR ext:sql
+DORKS
+
+  # GitHub dorks
+  cat > "${out}/github-dorks.txt" << GHOOKS
+"${ROOT_DOMAIN}" password
+"${ROOT_DOMAIN}" secret_key
+"${ROOT_DOMAIN}" api_key
+"${ROOT_DOMAIN}" access_token
+"${ROOT_DOMAIN}" aws_access_key_id
+"${ROOT_DOMAIN}" db_password
+"${ROOT_DOMAIN}" private_key
+GHOOKS
+
+  success "Google dorks generated → ${out}/google-dorks.txt"
+  success "GitHub dorks generated → ${out}/github-dorks.txt"
+  info "Open google-dorks.txt and search manually, or use a dorking automation tool."
+}
+
+module_spoof() {
+  section "OSINT — SPF / DMARC Spoofability"
+  local out="${INFO_PATH}/osint"
+  mkdir -p "$out"
+
+  info "Checking SPF record for ${ROOT_DOMAIN}..."
+  local spf
+  spf=$(dig +short TXT "${ROOT_DOMAIN}" 2>/dev/null | grep -i 'v=spf' | head -1)
+  if [[ -n "$spf" ]]; then
+    echo "${ROOT_DOMAIN} SPF: ${spf}" | tee -a "${out}/spf-dmarc.txt"
+    if echo "$spf" | grep -qiE '~all|\+all'; then
+      warn "SPF uses ~all or +all — domain may be spoofable!"
+      echo "WARN: Weak SPF policy (${ROOT_DOMAIN})" >> "${out}/spf-dmarc.txt"
+    else
+      success "SPF policy looks strict."
+    fi
+  else
+    warn "No SPF record found for ${ROOT_DOMAIN} — likely spoofable!"
+    echo "NO SPF: ${ROOT_DOMAIN}" >> "${out}/spf-dmarc.txt"
+  fi
+
+  info "Checking DMARC record..."
+  local dmarc
+  dmarc=$(dig +short TXT "_dmarc.${ROOT_DOMAIN}" 2>/dev/null | grep -i 'v=dmarc' | head -1)
+  if [[ -n "$dmarc" ]]; then
+    echo "${ROOT_DOMAIN} DMARC: ${dmarc}" | tee -a "${out}/spf-dmarc.txt"
+    if echo "$dmarc" | grep -qiE 'p=none'; then
+      warn "DMARC policy is p=none — emails can be spoofed and delivered!"
+    fi
+  else
+    warn "No DMARC record found — domain is spoofable!"
+    echo "NO DMARC: ${ROOT_DOMAIN}" >> "${out}/spf-dmarc.txt"
+  fi
+
+  success "SPF/DMARC check done → ${out}/spf-dmarc.txt"
+}
+
+module_cloud() {
+  section "OSINT — Cloud Storage Enumeration (S3 / GCS / Azure)"
+  local out="${AWS_PATH}"
+  mkdir -p "$out"
+
+  local company_clean
+  company_clean=$(echo "${COMPANY_SAFE}" | tr '[:upper:]' '[:lower:]')
+  local root_clean
+  root_clean=$(echo "${ROOT_DOMAIN}" | sed 's/\.[^.]*$//' | tr '[:upper:]' '[:lower:]')
+
+  # S3Scanner with company/domain based names
+  if need_tool s3scanner; then
+    info "Scanning AWS S3 buckets with s3scanner..."
+    local bucket_names=()
+    for pfx in "" "www-" "dev-" "staging-" "prod-" "cdn-" "media-" "static-" "backup-" "data-" "api-"; do
+      bucket_names+=("${pfx}${root_clean}" "${pfx}${company_clean}")
+    done
+    printf '%s\n' "${bucket_names[@]}" | sort -u > "${out}/bucket-candidates.txt"
+    run "s3scanner scan --buckets-file '${out}/bucket-candidates.txt' 2>/dev/null \
+      | tee '${out}/s3scanner-results.txt'" || true
+    success "S3Scanner done → ${out}/s3scanner-results.txt"
+  fi
+
+  # GCS bucket guesses via curl
+  info "Probing GCS buckets..."
+  for name in "${root_clean}" "${company_clean}" "${root_clean}-backup" "${company_clean}-assets"; do
+    local status
+    status=$(curl -s -o /dev/null -w '%{http_code}' \
+      "https://storage.googleapis.com/${name}" 2>/dev/null || echo 0)
+    if [[ "$status" == "200" || "$status" == "403" ]]; then
+      echo "GCS bucket ${name} responded ${status}" | tee -a "${out}/gcs-results.txt"
+      [[ "$status" == "200" ]] && warn "OPEN GCS bucket: ${name}"
+    fi
+  done
+
+  # Azure blob probe
+  info "Probing Azure blob storage..."
+  for name in "${root_clean}" "${company_clean}"; do
+    local status
+    status=$(curl -s -o /dev/null -w '%{http_code}' \
+      "https://${name}.blob.core.windows.net" 2>/dev/null || echo 0)
+    if [[ "$status" != "000" && "$status" != "0" ]]; then
+      echo "Azure blob ${name} responded ${status}" | tee -a "${out}/azure-results.txt"
+    fi
+  done
+
+  success "Cloud storage enum done → ${out}/"
+}
+
+module_sqli() {
+  section "SQL Injection — SQLMap"
+  local out="${VULN_PATH}/sqli"
+  mkdir -p "$out"
+
+  if ! need_tool sqlmap; then return; fi
+  if [[ ! -s "${FINAL_PARAMS}" ]]; then
+    warn "No parameterised URLs found — run --params first."
+    return
+  fi
+
+  # Filter params with = sign (SQLmap targets)
+  local param_urls="${out}/sqli-candidates.txt"
+  grep '=' "${FINAL_PARAMS}" | head -100 > "$param_urls" || true
+  local count
+  count=$(wc -l < "$param_urls" | tr -d ' ')
+  info "Testing ${count} parameterised URLs with SQLMap..."
+
+  local proxy_arg=""
+  [[ -n "${PROXY_URL:-}" ]] && proxy_arg="--proxy='${PROXY_URL}'"
+
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    local safe_name
+    safe_name=$(echo "$url" | md5sum | cut -d' ' -f1)
+    local out_file="${out}/${safe_name}.txt"
+    [[ -f "$out_file" ]] && { skip "$url (sqli)"; continue; }
+
+    run "sqlmap -u '${url}' --batch --level=3 --risk=2 \
+      --output-dir='${out}' ${proxy_arg} \
+      2>/dev/null | tee '${out_file}'" || true
+  done < "$param_urls"
+
+  success "SQLMap scan done → ${out}/"
+}
+
+module_ssti() {
+  section "SSTI — Server-Side Template Injection"
+  local out="${VULN_PATH}/ssti"
+  mkdir -p "$out"
+
+  if [[ ! -s "${FINAL_PARAMS}" ]]; then
+    warn "No parameterised URLs — run --params first."; return
+  fi
+
+  local proxy_arg=""
+  [[ -n "${PROXY_URL:-}" ]] && proxy_arg="-x '${PROXY_URL}'"
+
+  local hdr_args=""
+  hdr_args="$(ffuf_header_args)"
+
+  info "Testing for SSTI with ffuf payloads on parameterised URLs..."
+  # Basic SSTI probe payloads
+  local ssti_payloads='{{7*7}}|${7*7}|<%= 7*7 %>|#{7*7}|*{7*7}'
+  grep '=' "${FINAL_PARAMS}" | head -50 | while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    local base="${url%%=*}="
+    for payload in '{{7*7}}' '${7*7}' '<%= 7*7 %>'; do
+      local encoded
+      encoded=$(python3 -c "import urllib.parse; print(urllib.parse.quote('${payload}'))" 2>/dev/null || echo '{{7*7}}')
+      local resp
+      resp=$(curl -sk "${base}${encoded}" \
+        ${proxy_arg} \
+        -H "${CUSTOM_HEADER:-User-Agent: Mozilla/5.0}" \
+        --max-time 10 2>/dev/null || true)
+      if echo "$resp" | grep -qE '49|7\*7'; then
+        warn "Possible SSTI: ${base}${payload}"
+        echo "${base}${payload}" | anew "${out}/ssti-hits.txt" || true
+      fi
+    done
+  done
+
+  success "SSTI scan done → ${out}/ssti-hits.txt"
+}
+
+module_smuggling() {
+  section "HTTP Request Smuggling"
+  local out="${VULN_PATH}/smuggling"
+  mkdir -p "$out"
+
+  if [[ ! -s "${FINAL_URLS}" ]]; then
+    warn "No live URLs — run --known or --spider first."; return
+  fi
+
+  if need_tool smugglex; then
+    head -50 "${FINAL_URLS}" | while IFS= read -r url; do
+      [[ -z "$url" ]] && continue
+      run "smugglex -u '${url}' 2>/dev/null | tee -a '${out}/smuggling-results.txt'" || true
+    done
+    success "Smuggling scan done → ${out}/smuggling-results.txt"
+  else
+    # Lightweight CL.TE + TE.CL probe via curl
+    info "Running basic CL.TE + TE.CL probes with curl..."
+    head -30 "${FINAL_URLS}" | while IFS= read -r url; do
+      [[ -z "$url" ]] && continue
+      local cl_te
+      cl_te=$(curl -sk -m 15 -X POST "$url" \
+        -H "Content-Type: application/x-www-form-urlencoded" \
+        -H "Content-Length: 6" \
+        -H "Transfer-Encoding: chunked" \
+        -d '0\r\n\r\nX' 2>/dev/null | head -5 || true)
+      if echo "$cl_te" | grep -qiE 'timeout|400|invalid'; then
+        echo "${url}" | anew "${out}/smuggling-candidates.txt" || true
+        warn "Possible smuggling candidate: ${url}"
+      fi
+    done
+    success "Basic smuggling probe done → ${out}/"
+  fi
+}
+
+module_webcache() {
+  section "Web Cache Poisoning"
+  local out="${VULN_PATH}/cache-poison"
+  mkdir -p "$out"
+
+  if [[ ! -s "${FINAL_URLS}" ]]; then
+    warn "No live URLs — run --known or --spider first."; return
+  fi
+
+  local proxy_arg=""
+  [[ -n "${PROXY_URL:-}" ]] && proxy_arg="-x '${PROXY_URL}'"
+
+  info "Probing for cache poisoning via unkeyed headers..."
+  head -30 "${FINAL_URLS}" | while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    local poison_val="eagleeye-cache-$(date +%s)"
+
+    # Probe X-Forwarded-Host injection
+    local resp1 resp2
+    resp1=$(curl -sk -m 10 "$url" -H "X-Forwarded-Host: ${poison_val}" \
+      ${proxy_arg} -H "${CUSTOM_HEADER:-User-Agent: Mozilla/5.0}" 2>/dev/null || true)
+    resp2=$(curl -sk -m 10 "$url" \
+      ${proxy_arg} -H "${CUSTOM_HEADER:-User-Agent: Mozilla/5.0}" 2>/dev/null || true)
+
+    if echo "$resp2" | grep -q "$poison_val"; then
+      warn "Cache poisoning CONFIRMED on: ${url} (X-Forwarded-Host reflected in cached response)"
+      echo "${url} - X-Forwarded-Host reflected" | anew "${out}/poisoned.txt" || true
+    fi
+
+    # Check for Age / X-Cache headers
+    local headers
+    headers=$(curl -sI -m 10 "$url" ${proxy_arg} 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+    if echo "$headers" | grep -qE '^(age|x-cache|cf-cache-status|x-varnish)'; then
+      echo "${url}" | anew "${out}/cacheable-urls.txt" || true
+    fi
+  done
+
+  local hit_count
+  hit_count=$(wc -l < "${out}/poisoned.txt" 2>/dev/null | tr -d ' ')
+  success "Web cache probe done — ${hit_count} confirmed → ${out}/"
+}
+
+module_katana() {
+  section "Katana — Deep Crawler"
+  local out="${URL_PATH}/katana"
+  mkdir -p "$out"
+
+  if ! need_tool katana; then return; fi
+
+  local proxy_arg=""
+  [[ -n "${PROXY_URL:-}" ]] && proxy_arg="-proxy '${PROXY_URL}'"
+
+  local hdr_args=""
+  while IFS=';' read -ra parts; do
+    for part in "${parts[@]}"; do
+      part="${part## }"; part="${part%% }"
+      [[ -n "$part" ]] && hdr_args+=" -H '${part}'"
+    done
+  done <<< "${CUSTOM_HEADER:-}"
+
+  info "Running katana crawler on live hosts..."
+  if [[ -s "${FINAL_URLS}" ]]; then
+    run "katana -list '${FINAL_URLS}' \
+      -depth 3 -jc -kf all \
+      -silent -o '${out}/katana-output.txt' \
+      ${proxy_arg} ${hdr_args} \
+      -rate-limit 50 -timeout 10 \
+      2>/dev/null" || true
+
+    # Merge discovered URLs
+    if [[ -f "${out}/katana-output.txt" ]]; then
+      cat "${out}/katana-output.txt" | anew "${FINAL_URLS}" || true
+      local url_count
+      url_count=$(wc -l < "${out}/katana-output.txt" | tr -d ' ')
+      success "Katana crawled ${url_count} new URLs → ${out}/katana-output.txt"
+    fi
+  else
+    warn "No live URLs yet — run --known or --brt first."
+  fi
+}
+
+module_fuzz_full() {
+  section "Full Directory + Parameter Fuzzing (ffuf)"
+  local out="${DIRECTORY_PATH}/ffuf"
+  mkdir -p "$out"
+
+  if ! need_tool ffuf; then return; fi
+
+  local proxy_arg
+  proxy_arg="$(ffuf_proxy_args)"
+  local hdr_args
+  hdr_args="$(ffuf_header_args)"
+  local insecure_flag=""
+  [[ "${PROXY_INSECURE:-true}" == "true" ]] && insecure_flag="-k"
+
+  if [[ ! -s "${FINAL_URLS}" ]]; then
+    warn "No live hosts — run --brt first."; return
+  fi
+
+  info "Fuzzing live hosts with ffuf..."
+  head -20 "${FINAL_URLS}" | while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    local safe_name
+    safe_name=$(echo "$url" | sed 's|https\?://||;s|/|-|g' | cut -c1-60)
+    local out_file="${out}/${safe_name}.json"
+    [[ -f "$out_file" ]] && { skip "${url} (ffuf)"; continue; }
+
+    run "ffuf -u '${url}/FUZZ' \
+      -w '${WL_FUZZ}' \
+      -mc 200,204,301,302,307,401,403,405 \
+      -of json -o '${out_file}' \
+      -t ${THREADS} \
+      ${proxy_arg} ${hdr_args} ${insecure_flag} \
+      -noninteractive -sf \
+      2>/dev/null" || true
+  done
+
+  success "ffuf fuzzing done → ${out}/"
+}
+
+module_subjs() {
+  section "subjs — Subdomain Discovery via JS"
+  local out="${SUB_PATH}/raw"
+  mkdir -p "$out"
+
+  if ! need_tool subjs; then return; fi
+  if [[ ! -s "${FINAL_URLS}" ]]; then
+    warn "No live URLs — run --known or --spider first."; return
+  fi
+
+  info "Extracting subdomains from JS files with subjs..."
+  run "cat '${FINAL_URLS}' | subjs 2>/dev/null \
+    | grep -oE 'https?://[^/\"]+' \
+    | grep -F '.${ROOT_DOMAIN}' \
+    | sed 's|https\?://||' \
+    | sort -u \
+    | anew '${FINAL_SUBS}'" || true
+
+  success "subjs done — new subdomains → ${FINAL_SUBS}"
+}
+
 main() {
   clear 2>/dev/null || true
   banner
@@ -2019,6 +2552,7 @@ main() {
     DO_FULL_ENUM=true; DO_FULL_WEB=true
     DO_FULL_ENDPOINT=true; DO_FULL_EXPLOIT=true
     DO_SHODAN=true; DO_CENSYS=true
+    DO_OSINT=true
   fi
   if $DO_FULL_ENUM; then
     DO_BRT=true; DO_INFO=true; DO_DNS=true
@@ -2032,16 +2566,23 @@ main() {
     DO_KNOWN=true; DO_SPIDER=true; DO_BROKEN=true; DO_PARAMS=true
     DO_DIR=true; DO_JS=true; DO_AWS=true; DO_GITHUB=true
     DO_APIDOCS=true; DO_DEBUGPARAMS=true; DO_HEADERS=true
-    DO_REALTIME=true; DO_JWT=true
+    DO_REALTIME=true; DO_JWT=true; DO_KATANA=true; DO_FUZZ=true
   fi
   if $DO_FULL_EXPLOIT; then
     DO_NUCLEI=true; DO_CHANGEME=true; DO_XSS=true; DO_SSRF=true
     DO_WPSCAN=true; DO_JOOM=true; DO_APACHE=true; DO_BACKUPS=true; DO_DENIED=true
-    DO_REDIRECT=true; DO_TRAVERSAL=true
+    DO_REDIRECT=true; DO_TRAVERSAL=true; DO_SQLI=true; DO_SSTI=true
+    DO_SMUGGLING=true; DO_WEBCACHE=true
+  fi
+  if $DO_OSINT; then
+    DO_EMAILS=true; DO_DORKS=true; DO_SPOOF=true; DO_CLOUD=true
   fi
 
   # Collect credentials for modules that need them
   collect_credentials
+
+  # Print proxy / header configuration
+  print_proxy_config
 
   echo ""
   info "Target   : ${BOLD}${DOMAIN}${NC}  (root: ${ROOT_DOMAIN})"
@@ -2104,8 +2645,23 @@ main() {
   $DO_APACHE      && module_apache
   $DO_BACKUPS     && module_backups
   $DO_DENIED      && module_denied
+  $DO_SQLI        && module_sqli
+  $DO_SSTI        && module_ssti
+  $DO_SMUGGLING   && module_smuggling
+  $DO_WEBCACHE    && module_webcache
 
-  # 7. Passive loop last (infinite)
+  # 7. OSINT
+  $DO_EMAILS      && module_emails
+  $DO_DORKS       && module_dorks
+  $DO_SPOOF       && module_spoof
+  $DO_CLOUD       && module_cloud
+
+  # 8. Extra crawlers
+  $DO_KATANA      && module_katana
+  $DO_FUZZ        && module_fuzz_full
+  $DO_SUBJS       && module_subjs
+
+  # 9. Passive loop last (infinite)
   $DO_PASSIVE     && module_passive
 
   print_summary
