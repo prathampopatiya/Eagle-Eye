@@ -41,7 +41,7 @@ After install, tools live under:
 ## 1. Installation
 
 ```bash
-git clone https://github.com/youruser/Eagle-Eye
+git clone https://github.com/prathampopatiya/Eagle-Eye
 cd Eagle-Eye
 chmod +x install.sh
 ./install.sh
