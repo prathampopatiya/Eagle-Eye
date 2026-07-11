@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PRATHAM RECON — HTML Report Generator
+Eagle Eye — HTML Report Generator
 ======================================
 Walks a recon.sh OUTPUT_DIR and builds one self-contained, searchable
 HTML dashboard (report.html) out of every tool's output files.

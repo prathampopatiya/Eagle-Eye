@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Eagle Eye — Bug Bounty Recon Framework v3.0
+# Eagle Eye — Bug Bounty Recon Framework
 set -euo pipefail
 [[ "${DEBUG:-0}" == "1" ]] && set -x
 
@@ -21,7 +21,7 @@ cat << 'EOF'
   ██╔══╝    ╚██╔╝  ██╔══╝
   ███████╗   ██║   ███████╗
   ╚══════╝   ╚═╝   ╚══════╝
-         v3.0 | Bug Bounty Recon Framework
+         Bug Bounty Recon Framework
 EOF
 }
 
@@ -114,12 +114,13 @@ DO_SUBJS=false        # subjs — JS-based subdomain extraction
 # These can also be set in eagle-eye.cfg
 PROXY_URL="${PROXY_URL:-}"
 PROXY_INSECURE="${PROXY_INSECURE:-true}"
-CUSTOM_HEADER="${CUSTOM_HEADER:-User-Agent: Mozilla/5.0 (Eagle-Eye/3.0) ReconBot}"
+CUSTOM_HEADER="${CUSTOM_HEADER:-User-Agent: Mozilla/5.0 (Eagle-Eye) ReconBot}"
 SHOW_COMMANDS="${SHOW_COMMANDS:-false}"
+SKIP_CHECK=false
 
 usage() {
 cat << EOF
-${BOLD}Eagle Eye v3.0${NC} — Bug Bounty Framework
+${BOLD}Eagle Eye${NC} — Bug Bounty Framework
 
 ${BOLD}USAGE:${NC}
   $0 -d <domain> -c <company> [modules] [options]
@@ -134,6 +135,7 @@ ${BOLD}OUTPUT:${NC}
 ${BOLD}GENERAL:${NC}
   -t, --threads     Threads (default: 25)
   --all             Run scans against ALL discovered subdomains
+  --skip-check      Bypass required tools pre-flight check
 
 ${BOLD}WORDLISTS:${NC}
   --w-subs          Subdomain wordlist
@@ -319,6 +321,7 @@ while [[ $# -gt 0 ]]; do
     --dorks)           DO_DORKS=true;     shift ;;
     --spoof)           DO_SPOOF=true;     shift ;;
     --cloud)           DO_CLOUD=true;     shift ;;
+    --skip-check)      SKIP_CHECK=true;   shift ;;
     -h|--help)         usage ;;
     *) error "Unknown option: $1"; usage ;;
   esac
@@ -330,6 +333,56 @@ need_tool() {
     return 1
   fi
   return 0
+}
+
+# ── Tool pre-flight check ─────────────────────────────────────────────
+check_tools() {
+  $SKIP_CHECK && { info "Tool check skipped (--skip-check)."; return; }
+
+  section "Pre-flight: Checking Required Tools"
+
+  # Core binaries required for most modules
+  local required=(
+    anew httpx subfinder dnsx nuclei gau waybackurls
+    nmap curl python3 git
+  )
+  # Optional but recommended
+  local optional=(
+    katana ffuf dalfox crlfuzz gowitness subzy
+    assetfinder naabu gf s3scanner sqlmap
+    theHarvester subjs gitleaks trufflehog
+  )
+
+  local missing_req=() missing_opt=()
+
+  for t in "${required[@]}"; do
+    if ! command -v "$t" &>/dev/null; then
+      missing_req+=("$t")
+    fi
+  done
+
+  for t in "${optional[@]}"; do
+    if ! command -v "$t" &>/dev/null; then
+      missing_opt+=("$t")
+    fi
+  done
+
+  if [[ ${#missing_req[@]} -gt 0 ]]; then
+    echo ""
+    error "Missing REQUIRED tools: ${missing_req[*]}"
+    error "Run: ./install.sh   or use --skip-check to proceed anyway."
+    echo ""
+    exit 1
+  else
+    success "All required tools present."
+  fi
+
+  if [[ ${#missing_opt[@]} -gt 0 ]]; then
+    warn "Missing optional tools (some modules will be skipped): ${missing_opt[*]}"
+  else
+    success "All optional tools present."
+  fi
+  echo ""
 }
 
 run() {
@@ -2141,7 +2194,7 @@ print_summary() {
 }
 
 # ══════════════════════════════════════════════════════════════════
-#  NEW MODULES — Added in Eagle Eye v3.0
+#  NEW MODULES — Added in Eagle Eye
 # ══════════════════════════════════════════════════════════════════
 
 module_emails() {
@@ -2546,6 +2599,7 @@ main() {
   banner
   validate
   setup_output
+  check_tools
 
   # Expand workflow shortcuts
   if $DO_FULL; then

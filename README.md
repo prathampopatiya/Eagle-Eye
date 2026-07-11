@@ -1,4 +1,4 @@
-# 🦅 Eagle Eye — Bug Bounty Recon Framework v3.0
+# Eagle Eye — Bug Bounty Recon Framework
 
 > Professional automated reconnaissance framework with a real-time live dashboard.
 
@@ -12,8 +12,8 @@ Eagle-Eye/
 ├── recon.sh            ← Main recon engine (40+ modules)
 ├── gen_report.py       ← Static HTML report generator
 ├── render.py           ← HTML renderer helpers
-├── dashboard/
-│   └── server.py       ← Real-time web dashboard (localhost:7777)
+├── ui/
+│   └── server.py       ← Real-time web dashboard & Task Orchestrator
 └── README.md
 ```
 
@@ -108,34 +108,33 @@ source ~/.bashrc   # or ~/.zshrc
 
 ---
 
-## 3. Real-Time Dashboard
+## 3. Real-Time Dashboard & Task Orchestrator
 
-Start the live dashboard (reads workflow output as recon runs):
+Start the live dashboard (now handles background task queueing and live log streaming):
 
 ```bash
-python3 dashboard/server.py
+python3 ui/server.py
 ```
 
 Then open **http://localhost:7777** in your browser.
 
-### Dashboard options
+### Dashboard Options
 
 ```bash
 # Point to a specific target
-python3 dashboard/server.py --workflow ~/Recon/workflows/MyTarget
+python3 ui/server.py --workflow ~/Recon/workflows/MyTarget
 
 # Custom port
-python3 dashboard/server.py --port 8888
-
-# Custom recon base dir
-python3 dashboard/server.py --recon-base /opt/recon
+python3 ui/server.py --port 8888
 ```
 
-The dashboard:
-- **Auto-discovers** all workflow dirs in `~/Recon/workflows/`
-- **Live updates** every 5 seconds via Server-Sent Events
-- Shows **14 stat cards**, **severity bars**, and **live activity log**
-- No dependencies beyond Python 3 stdlib
+### Dashboard Features:
+- **Interactive Scan Launching**: Launch new background scans directly from the UI without touching the terminal.
+- **Background Task Queue**: Real-time polling of your running/queued modules.
+- **Auto-discovery**: Discovers all workflow dirs in `~/Recon/workflows/` automatically.
+- **Dracula Theme**: Premium dark-mode interface built with professional cyber-security typography.
+- **Live Event Stream**: Server-Sent Events stream live CLI logs right to the browser console.
+- **Universal Export API**: A fully decoupled SPA design allowing you to query `/api/export` for integrations.
 
 ---
 

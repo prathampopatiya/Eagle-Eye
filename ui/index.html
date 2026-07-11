@@ -1,0 +1,1956 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Eagle Eye — Cyber Security Recon & Scanning Suite</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238be9fd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12A10 10 0 0 0 12 2a10 10 0 0 0-10 10'/%3E%3Cpath d='M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0' fill='%23ff5555' stroke='%23ff5555'/%3E%3C/svg%3E">
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+:root {
+  /* Dracula Theme Colors */
+  --bg-primary: #282a36;
+  --bg-secondary: #21222c;
+  --bg-tertiary: #44475a;
+  --border-color: #6272a4;
+  --text-main: #f8f8f2;
+  --text-muted: #8b9bb4; /* Lightened Dracula comment color for better contrast */
+  
+  --accent-color: #8be9fd;
+  --accent-secondary: #ff79c6;
+  
+  /* Severity Colors */
+  --critical: #ff5555;
+  --high: #ffb86c;
+  --medium: #f1fa8c;
+  --low: #50fa7b;
+  --info: #bd93f9;
+
+  --font-sans: 'Plus Jakarta Sans', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Scrollbar customization */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Sidebar navigation */
+.sidebar {
+  width: 250px;
+  background-color: var(--bg-secondary);
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  flex-shrink: 0;
+  z-index: 10;
+}
+
+.sidebar-header {
+  padding: 24px;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logo {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.animated-eagle {
+  width: 24px;
+  height: 24px;
+}
+
+.eagle-eye {
+  animation: pulse-eye 2.5s infinite;
+}
+
+@keyframes pulse-eye {
+  0%, 100% { fill: var(--critical); stroke: var(--critical); }
+  50% { fill: transparent; stroke: var(--accent-color); }
+}
+
+.logo span {
+  color: var(--accent-color);
+}
+
+.logo-badge {
+  font-size: 10px;
+  background: rgba(139, 233, 253, 0.1);
+  color: var(--accent-color);
+  border: 1px solid rgba(139, 233, 253, 0.2);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.nav-links {
+  list-style: none;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13.5px;
+  transition: all 0.2s ease-in-out;
+}
+
+.nav-link:hover, .nav-link.active {
+  color: var(--text-main);
+  background-color: var(--bg-tertiary);
+}
+
+.nav-link.active {
+  border-left: 3px solid var(--accent-color);
+  background: rgba(139, 233, 253, 0.08);
+  color: var(--accent-color);
+}
+
+.nav-link svg {
+  width: 16px;
+  height: 16px;
+}
+
+.sidebar-footer {
+  padding: 16px;
+  border-top: 1px solid var(--border-color);
+  background: rgba(0, 0, 0, 0.15);
+}
+
+.project-select-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+  display: block;
+}
+
+.project-selector {
+  width: 100%;
+  padding: 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-main);
+  font-size: 13px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  transition: border 0.2s;
+}
+
+.project-selector:focus {
+  border-color: var(--accent-color);
+}
+
+/* Content Container */
+.content-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.top-bar {
+  height: 65px;
+  border-bottom: 1px solid var(--border-color);
+  padding: 0 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(33, 34, 44, 0.8);
+  backdrop-filter: blur(12px);
+  z-index: 5;
+}
+
+.active-target {
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.active-target::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background-color: var(--accent-color);
+  border-radius: 50%;
+}
+
+.conn-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.status-indicator {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--text-muted);
+}
+
+.status-indicator.live {
+  background-color: var(--low);
+  box-shadow: 0 0 8px var(--low);
+  animation: pulse-indicator 2s infinite;
+}
+
+@keyframes pulse-indicator {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.view-section {
+  flex: 1;
+  padding: 32px;
+  overflow-y: auto;
+  display: none;
+}
+
+.view-section.active {
+  display: block;
+}
+
+/* Page Headers */
+.page-title {
+  font-size: 22px;
+  font-weight: 800;
+  margin-bottom: 6px;
+  letter-spacing: -0.2px;
+}
+
+.page-description {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  margin-bottom: 24px;
+}
+
+/* Dashboard Metrics */
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.metric-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 110px;
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.2s, border-color 0.2s;
+}
+
+.metric-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(139, 233, 253, 0.5);
+}
+
+.metric-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.5px;
+}
+
+.metric-value {
+  font-size: 28px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.metric-stripe {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background-color: var(--border-color);
+}
+
+.metric-card.critical .metric-value { color: var(--critical); }
+.metric-card.critical .metric-stripe { background-color: var(--critical); }
+.metric-card.high .metric-value { color: var(--high); }
+.metric-card.high .metric-stripe { background-color: var(--high); }
+.metric-card.medium .metric-value { color: var(--medium); }
+.metric-card.medium .metric-stripe { background-color: var(--medium); }
+.metric-card.low .metric-value { color: var(--low); }
+.metric-card.low .metric-stripe { background-color: var(--low); }
+.metric-card.accent .metric-value { color: var(--accent-color); }
+.metric-card.accent .metric-stripe { background-color: var(--accent-color); }
+
+/* Dashboard Columns */
+.columns-layout {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 20px;
+}
+
+.column-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.console-log {
+  background-color: var(--bg-primary);
+  border-radius: 6px;
+  padding: 16px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+}
+
+.console-row {
+  margin-bottom: 6px;
+  line-height: 1.5;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding-bottom: 4px;
+  word-break: break-all;
+}
+
+.console-tag-prefix {
+  color: var(--accent-color);
+  margin-right: 6px;
+}
+
+/* Table Filters & Searches */
+.controls-header {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+  align-items: center;
+}
+
+.search-field {
+  flex: 1;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-main);
+  outline: none;
+  font-size: 13.5px;
+}
+
+.search-field:focus {
+  border-color: var(--accent-color);
+}
+
+.select-field {
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-main);
+  outline: none;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+/* Tables */
+.table-viewport {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13.5px;
+}
+
+.data-table th {
+  background: var(--bg-tertiary);
+  padding: 12px 16px;
+  font-weight: 700;
+  color: var(--text-main);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.data-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.data-table tbody tr {
+  cursor: pointer;
+}
+
+.data-table tbody tr:hover td {
+  background-color: var(--bg-tertiary);
+}
+
+/* Subdomain Details Drawer (SpiderSuite layout) */
+.split-view-container {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.details-drawer {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 20px;
+  display: none;
+}
+
+.drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+}
+
+.drawer-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent-color);
+}
+
+.drawer-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.drawer-tab {
+  padding: 6px 12px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+.drawer-tab.active {
+  color: var(--bg-primary);
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+.drawer-content-pane {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 16px;
+  min-height: 150px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+/* Badges */
+.status-pill {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+
+.status-2xx { background: rgba(80, 250, 123, 0.15); color: var(--low); border: 1px solid rgba(80, 250, 123, 0.3); }
+.status-3xx { background: rgba(139, 233, 253, 0.15); color: var(--accent-color); border: 1px solid rgba(139, 233, 253, 0.3); }
+.status-4xx { background: rgba(255, 184, 108, 0.15); color: var(--high); border: 1px solid rgba(255, 184, 108, 0.3); }
+.status-5xx { background: rgba(255, 85, 85, 0.15); color: var(--critical); border: 1px solid rgba(255, 85, 85, 0.3); }
+.status-dead { background: rgba(98, 114, 164, 0.2); color: var(--text-muted); border: 1px solid rgba(98, 114, 164, 0.4); }
+
+.severity-tag {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-family: var(--font-mono);
+}
+
+.severity-tag.critical { background: rgba(255, 85, 85, 0.15); color: var(--critical); border: 1px solid rgba(255, 85, 85, 0.3); }
+.severity-tag.high { background: rgba(255, 184, 108, 0.15); color: var(--high); border: 1px solid rgba(255, 184, 108, 0.3); }
+.severity-tag.medium { background: rgba(241, 250, 140, 0.15); color: var(--medium); border: 1px solid rgba(241, 250, 140, 0.3); }
+.severity-tag.low { background: rgba(80, 250, 123, 0.15); color: var(--low); border: 1px solid rgba(80, 250, 123, 0.3); }
+.severity-tag.info { background: rgba(189, 147, 249, 0.15); color: var(--info); border: 1px solid rgba(189, 147, 249, 0.3); }
+
+/* File Explorer view */
+.file-explorer-layout {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 20px;
+  height: calc(100vh - 200px);
+}
+
+.files-tree-pane {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.files-filter-group {
+  margin-bottom: 8px;
+}
+
+.files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.file-item {
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition: all 0.15s;
+}
+
+.file-item:hover, .file-item.active {
+  background: var(--bg-tertiary);
+  color: var(--text-main);
+}
+
+.file-item.active {
+  border-left: 2px solid var(--accent-color);
+  color: var(--accent-color);
+}
+
+.file-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.file-viewer-pane {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.viewer-header {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.viewer-filename {
+  font-size: 13.5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent-color);
+}
+
+.viewer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.viewer-btn {
+  padding: 6px 12px;
+  font-size: 11px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-main);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.viewer-btn:hover {
+  background: var(--border-color);
+}
+
+.viewer-body {
+  flex: 1;
+  background: var(--bg-primary);
+  padding: 20px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-main);
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+/* Screenshots Gallery */
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.gallery-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.2s;
+}
+
+.gallery-card:hover {
+  transform: scale(1.02);
+  border-color: rgba(139, 233, 253, 0.5);
+}
+
+.img-container {
+  width: 100%;
+  height: 150px;
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+
+.img-container img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.img-title {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Lightbox Modal */
+.lightbox {
+  display: none;
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(40, 42, 54, 0.95);
+  z-index: 100;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-content {
+  max-width: 90%;
+  max-height: 85%;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 20px; right: 30px;
+  font-size: 36px; color: var(--text-main);
+  cursor: pointer;
+}
+
+/* Loader spinner */
+.loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 0;
+  gap: 12px;
+  color: var(--text-muted);
+}
+
+.spinner-icon {
+  width: 32px;
+  height: 32px;
+  border: 2.5px solid rgba(139, 233, 253, 0.1);
+  border-radius: 50%;
+  border-top-color: var(--accent-color);
+  animation: rotate-spinner 0.8s linear infinite;
+}
+
+@keyframes rotate-spinner {
+  to { transform: rotate(360deg); }
+}
+
+/* OSINT Lists */
+.osint-grid-view {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 20px;
+}
+
+.osint-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.osint-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent-color);
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 8px;
+}
+
+.osint-card-items {
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.osint-card-items li {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  word-break: break-all;
+}
+
+.severity-breakdown-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bar-lbl {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.bar-bg {
+  flex: 1;
+  height: 6px;
+  background: var(--bg-primary);
+  border-radius: 3px;
+  margin: 0 16px;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 3px;
+}
+
+.bar-fill.critical { background: var(--critical); }
+.bar-fill.high { background: var(--high); }
+.bar-fill.medium { background: var(--medium); }
+.bar-fill.low { background: var(--low); }
+
+.bar-num {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  width: 25px;
+  text-align: right;
+}
+</style>
+</head>
+<body>
+
+  <!-- Navigation Sidebar -->
+  <div class="sidebar">
+    <div class="sidebar-header">
+      <div class="logo">
+        <svg class="animated-eagle" viewBox="0 0 24 24" fill="none" stroke="var(--accent-color)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 12A10 10 0 0 0 12 2a10 10 0 0 0-10 10"></path>
+          <path class="eagle-eye" d="M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0"></path>
+        </svg>
+        EAGLE<span>EYE</span> <div class="logo-badge">RECON</div>
+      </div>
+    </div>
+    
+    <ul class="nav-links">
+      <li class="nav-link active" data-view="overview" onclick="loadProjectStats()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        Overview
+      </li>
+      <li class="nav-link" data-view="subdomains" onclick="fetchSubdomains()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        Subdomains
+      </li>
+      <li class="nav-link" data-view="urls" onclick="fetchUrls()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        API & URLs
+      </li>
+      <li class="nav-link" data-view="vulnerabilities" onclick="fetchVulnerabilities()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        Vulnerabilities
+      </li>
+      <li class="nav-link" data-view="files" onclick="fetchFiles()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        Files Explorer
+      </li>
+      <li class="nav-link" data-view="ports" onclick="fetchPorts()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+        Ports & Services
+      </li>
+      <li class="nav-link" data-view="osint" onclick="fetchOSINT()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+        OSINT Details
+      </li>
+      <li class="nav-link" data-view="screenshots" onclick="fetchScreenshots()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/></svg>
+        Screenshots
+      </li>
+    </ul>
+
+    <!-- Project switcher select bar -->
+    <div class="sidebar-footer">
+      <span class="project-select-label">Active Project</span>
+      <select class="project-selector" id="projectSelector" onchange="changeProject(this.value)">
+        <option value="">-- No Projects --</option>
+      </select>
+      <button onclick="document.getElementById('scanModal').style.display='flex'" style="margin-top:12px; width:100%; padding:10px; background:var(--accent-color); color:var(--bg-primary); border:none; border-radius:6px; font-weight:700; cursor:pointer; font-family:var(--font-sans);">
+        + Launch Scan
+      </button>
+    </div>
+  </div>
+
+  <!-- Launch Scan Modal -->
+  <div id="scanModal" class="lightbox" style="display:none;">
+    <div class="lightbox-content" style="background:var(--bg-secondary); padding:24px; min-width:400px;">
+      <h2 style="margin-bottom:16px;">Launch New Scan</h2>
+      <div style="margin-bottom:12px;">
+        <label style="display:block; font-size:12px; margin-bottom:4px; color:var(--text-muted);">Target Domain / IP</label>
+        <input type="text" id="scanTarget" class="search-field" style="width:100%;" placeholder="example.com">
+      </div>
+      <div style="margin-bottom:16px;">
+        <label style="display:block; font-size:12px; margin-bottom:4px; color:var(--text-muted);">Profile Flags</label>
+        <input type="text" id="scanFlags" class="search-field" style="width:100%;" value="--full" placeholder="--full-enum, --osint">
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button onclick="document.getElementById('scanModal').style.display='none'" class="viewer-btn">Cancel</button>
+        <button onclick="triggerScan()" style="padding:6px 16px; background:var(--accent-color); color:var(--bg-primary); border:none; border-radius:4px; font-weight:600; cursor:pointer;">Start Recon</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Primary Content Area -->
+  <div class="content-pane">
+    <div class="top-bar">
+      <div class="active-target" id="activeTargetLabel">No Project Selected</div>
+      <div class="conn-status">
+        <div class="status-indicator" id="liveDot"></div>
+        <span id="liveStatusText">Initializing</span>
+      </div>
+    </div>
+
+    <!-- 1. Overview Page -->
+    <div class="view-section active" id="view-overview">
+      <h1 class="page-title">Operational Overview</h1>
+      <p class="page-description">Aggregate statistics, severity breakdowns, and activity feeds from the automated recon engine.</p>
+      
+      <div class="metrics-grid">
+        <div class="metric-card critical">
+          <span class="metric-label">Critical Risks</span>
+          <span class="metric-value" id="val-critical">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+        <div class="metric-card high">
+          <span class="metric-label">High Risks</span>
+          <span class="metric-value" id="val-high">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+        <div class="metric-card medium">
+          <span class="metric-label">Medium Risks</span>
+          <span class="metric-value" id="val-medium">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+        <div class="metric-card accent">
+          <span class="metric-label">Total Assets</span>
+          <span class="metric-value" id="val-subdomains">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+        <div class="metric-card low">
+          <span class="metric-label">Live Hosts</span>
+          <span class="metric-value" id="val-live">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">Discovered URLs</span>
+          <span class="metric-value" id="val-urls">0</span>
+          <div class="metric-stripe"></div>
+        </div>
+      </div>
+
+      <div class="columns-layout">
+        <div class="column-card">
+          <div class="card-title">Live Engine Log Stream</div>
+          <div class="console-log" id="engineConsole">Waiting for project logs to stream...</div>
+        </div>
+        
+        <div class="column-card">
+          <div class="card-title">Risk Severity Breakdown</div>
+          <div class="severity-breakdown-bar">
+            <div class="bar-row">
+              <span class="bar-lbl">Critical</span>
+              <div class="bar-bg"><div class="bar-fill critical" id="pb-critical" style="width: 0%"></div></div>
+              <span class="bar-num" id="lbl-critical">0</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-lbl">High</span>
+              <div class="bar-bg"><div class="bar-fill high" id="pb-high" style="width: 0%"></div></div>
+              <span class="bar-num" id="lbl-high">0</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-lbl">Medium</span>
+              <div class="bar-bg"><div class="bar-fill medium" id="pb-medium" style="width: 0%"></div></div>
+              <span class="bar-num" id="lbl-medium">0</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-lbl">Low</span>
+              <div class="bar-bg"><div class="bar-fill low" id="pb-low" style="width: 0%"></div></div>
+              <span class="bar-num" id="lbl-low">0</span>
+            </div>
+          </div>
+          <div style="font-size: 13px; display:flex; flex-direction:column; gap:8px; border-top: 1px solid var(--border-color); padding-top:16px;">
+            <div style="display:flex; justify-content:space-between;"><span>API Endpoints:</span><span id="val-api" style="font-family:var(--font-mono);">0</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>CORS Flaws:</span><span id="val-cors" style="font-family:var(--font-mono);">0</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>Leaked Tokens:</span><span id="val-secrets" style="font-family:var(--font-mono);">0</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>Sub Takeovers:</span><span id="val-takeover" style="font-family:var(--font-mono);">0</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Execution Logs Row -->
+      <div class="column-card" style="margin-top: 20px;">
+        <div class="card-title" style="margin-bottom: 8px;">Execution History (Commands Log)</div>
+        <div class="console-log" id="executionLogs" style="height: 150px;">Waiting for logs...</div>
+      </div>
+
+      <!-- Active Tasks / Queue -->
+      <div class="column-card" style="margin-top: 20px;">
+        <div class="card-title" style="margin-bottom: 8px;">Background Task Queue</div>
+        <div class="table-viewport">
+          <table class="data-table">
+            <thead>
+              <tr><th>Target</th><th>Profile / Flags</th><th>Status</th></tr>
+            </thead>
+            <tbody id="tasksListBody">
+              <tr><td colspan="3" class="empty-row" style="text-align:center; padding:16px; color:var(--text-muted);">No background tasks running.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Subdomains Page -->
+    <div class="view-section" id="view-subdomains">
+      <h1 class="page-title">Asset Subdomains</h1>
+      <p class="page-description">Detailed map of resolved subdomains. Click any row to load deep-recon details.</p>
+      
+      <div class="split-view-container">
+        <div>
+          <div class="controls-header">
+            <input type="text" class="search-field" id="subdomainSearch" placeholder="Filter by host, server banner, technology..." oninput="filterSubdomainRows()">
+            <select class="select-field" id="subdomainStatusFilter" onchange="filterSubdomainRows()">
+              <option value="">All Status Codes</option>
+              <option value="200">200 OK</option>
+              <option value="3xx">3xx Redirection</option>
+              <option value="403">403 Forbidden</option>
+              <option value="404">404 Not Found</option>
+              <option value="dead">No HTTP Response</option>
+            </select>
+          </div>
+
+          <div class="table-viewport">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Subdomain Host</th>
+                  <th>HTTP Code</th>
+                  <th>Size</th>
+                  <th>Server</th>
+                  <th>Identified Stack</th>
+                  <th>Target IP Address</th>
+                </tr>
+              </thead>
+              <tbody id="subdomainsListBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Detail panel for clicked subdomain -->
+        <div class="details-drawer" id="subdomainDrawer">
+          <div class="drawer-header">
+            <div class="drawer-title" id="drawerSubdomainName">details.example.com</div>
+            <div style="font-size:12px; color:var(--text-muted); cursor:pointer;" onclick="closeDrawer()">[Close Panel]</div>
+          </div>
+          <div class="drawer-tabs">
+            <div class="drawer-tab active" data-tab="endpoints" onclick="switchDrawerTab('endpoints')">Endpoints & Paths</div>
+            <div class="drawer-tab" data-tab="vulns" onclick="switchDrawerTab('vulns')">Associated Vulnerabilities</div>
+            <div class="drawer-tab" data-tab="ports" onclick="switchDrawerTab('ports')">Host Open Ports</div>
+          </div>
+          <div class="drawer-content-pane" id="drawerContentPane"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. API & URLs Page -->
+    <div class="view-section" id="view-urls">
+      <h1 class="page-title">API Endpoints & Discovered Paths</h1>
+      <p class="page-description">Mapping extracted paths, parameters, API schemas, and endpoints.</p>
+      
+      <div class="controls-header">
+        <input type="text" class="search-field" id="urlSearch" placeholder="Search URL paths, params, scripts..." oninput="filterUrlRows()">
+        <select class="select-field" id="urlTypeFilter" onchange="filterUrlRows()">
+          <option value="">All Resource Types</option>
+          <option value="param">Endpoints with query params</option>
+          <option value="js">Javascript static files</option>
+          <option value="page">Root Pages & Directories</option>
+        </select>
+      </div>
+
+      <div class="table-viewport">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Identified URL Address</th>
+              <th>Resource Type</th>
+              <th>Extension</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="urlsListBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 4. Vulnerabilities Page -->
+    <div class="view-section" id="view-vulnerabilities">
+      <h1 class="page-title">Vulnerability findings</h1>
+      <p class="page-description">Potential entry points, configurations issues, and vulnerability alerts discovered.</p>
+      
+      <div class="controls-header">
+        <input type="text" class="search-field" id="vulnSearch" placeholder="Search alerts by name, target, proof..." oninput="filterVulnRows()">
+        <select class="select-field" id="vulnSeverityFilter" onchange="filterVulnRows()">
+          <option value="">All Severities</option>
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="info">Info</option>
+        </select>
+      </div>
+
+      <div class="table-viewport">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Vulnerability / Template</th>
+              <th>Severity</th>
+              <th>Target URL Endpoint</th>
+              <th>Source Module</th>
+              <th>Extracted Value / Proof</th>
+            </tr>
+          </thead>
+          <tbody id="vulnsListBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 5. Files Explorer Page -->
+    <div class="view-section" id="view-files">
+      <h1 class="page-title">Output File System</h1>
+      <p class="page-description">Traverse raw output logs, reports, and wordlist lists. Click any file to view contents.</p>
+      
+      <div class="file-explorer-layout">
+        <div class="files-tree-pane">
+          <div class="files-filter-group">
+            <select class="select-field" style="width: 100%; font-size:12px;" id="fileExtSelector" onchange="renderFilesList()">
+              <option value="">All File Types</option>
+              <option value=".txt">Plain Text (.txt)</option>
+              <option value=".json">JSON Structure (.json)</option>
+              <option value=".log">Log output (.log)</option>
+            </select>
+          </div>
+          <div class="files-list" id="explorerFilesList"></div>
+        </div>
+        
+        <div class="file-viewer-pane">
+          <div class="viewer-header">
+            <div class="viewer-filename" id="activeFileName">No file loaded</div>
+            <div class="viewer-actions">
+              <button class="viewer-btn" onclick="copyViewerText()">Copy Text</button>
+            </div>
+          </div>
+          <div class="viewer-body" id="viewerTextBody">Click a file on the left side to display its text contents here...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. Ports & Services Page -->
+    <div class="view-section" id="view-ports">
+      <h1 class="page-title">Active Services & Ports</h1>
+      <p class="page-description">Open port scan records and services maps.</p>
+      
+      <div class="table-viewport">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>IP Host address</th>
+              <th>Discovered Ports & Services</th>
+            </tr>
+          </thead>
+          <tbody id="portsListBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 7. OSINT Details Page -->
+    <div class="view-section" id="view-osint">
+      <h1 class="page-title">OSINT & Public Leaks</h1>
+      <p class="page-description">Harvested corporate details, leaked employee emails, SPF/DMARC configurations, and exposed cloud storage.</p>
+      
+      <div class="osint-grid-view">
+        <div class="osint-card">
+          <div class="osint-card-title">Harvested Corporate Emails</div>
+          <ul class="osint-card-items" id="osintEmails"></ul>
+        </div>
+        
+        <div class="osint-card">
+          <div class="osint-card-title">SPF & DMARC Validation</div>
+          <ul class="osint-card-items" id="osintSpf"></ul>
+        </div>
+        
+        <div class="osint-card">
+          <div class="osint-card-title">Exposed Storage Check</div>
+          <ul class="osint-card-items" id="osintCloud"></ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- 8. Screenshots Page -->
+    <div class="view-section" id="view-screenshots">
+      <h1 class="page-title">Resolved Web Gallery</h1>
+      <p class="page-description">Visual screenshots of targets running HTTP servers.</p>
+      <div class="gallery-grid" id="screenshotsGrid"></div>
+    </div>
+
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="imgLightbox" onclick="this.style.display='none'">
+    <span class="lightbox-close">&times;</span>
+    <img class="lightbox-content" id="lightboxImg">
+  </div>
+
+  <script>
+    let activeProject = '';
+    let liveEventStream = null;
+    
+    // Cached lists
+    let subdomainsData = [];
+    let urlsData = [];
+    let vulnsData = [];
+    let filesData = [];
+    let activeSubdomain = null;
+
+    // Load available projects
+    async function loadProjects() {
+      try {
+        const res = await fetch('/api/targets');
+        const data = await res.json();
+        const selector = document.getElementById('projectSelector');
+        selector.innerHTML = '<option value="">-- Select Project --</option>';
+        data.targets.forEach(t => {
+          const opt = document.createElement('option');
+          opt.value = t.path;
+          opt.textContent = t.name;
+          selector.appendChild(opt);
+        });
+        
+        if (data.targets.length > 0) {
+          selector.value = data.targets[0].path;
+          changeProject(data.targets[0].path);
+        }
+      } catch (err) {
+        console.error("Error loading targets", err);
+      }
+    }
+
+    // Load project stats immediately
+    async function loadProjectStats() {
+      if (!activeProject) return;
+      try {
+        const res = await fetch(`/api/stats?workflow=${encodeURIComponent(activeProject)}`);
+        const data = await res.json();
+        updateOverviewMetrics(data);
+      } catch (err) {
+        console.error("Failed to load initial stats", err);
+      }
+
+      // Also load command logs
+      try {
+        const logRes = await fetch(`/api/command_log?workflow=${encodeURIComponent(activeProject)}`);
+        const logData = await logRes.json();
+        const logBox = document.getElementById('executionLogs');
+        if (logData.logs && logData.logs.length > 0) {
+          logBox.innerHTML = logData.logs.map(l => `<div class="console-row" style="color:var(--info);">${l}</div>`).join('');
+          logBox.scrollTop = logBox.scrollHeight;
+        } else {
+          logBox.innerHTML = '<div style="color:var(--text-muted);">No recorded command executions found for this workflow.</div>';
+        }
+      } catch (err) {
+        document.getElementById('executionLogs').innerHTML = '<div style="color:var(--critical);">Failed to load execution logs.</div>';
+      }
+    }
+
+    // Switch active project
+    function changeProject(path) {
+      activeProject = path;
+      if (!path) {
+        document.getElementById('activeTargetLabel').textContent = 'No Project Selected';
+        return;
+      }
+      
+      const pName = path.split('/').pop();
+      document.getElementById('activeTargetLabel').textContent = pName;
+      
+      // Stop previous SSE
+      if (liveEventStream) liveEventStream.close();
+      
+      const dot = document.getElementById('liveDot');
+      const text = document.getElementById('liveStatusText');
+      document.getElementById('engineConsole').innerHTML = 'Waiting for project logs to stream...';
+      
+      // Load initial stats immediately
+      loadProjectStats();
+
+      liveEventStream = new EventSource(`/api/stream?workflow=${encodeURIComponent(path)}`);
+      
+      liveEventStream.onopen = () => {
+        dot.classList.add('live');
+        text.textContent = 'Streaming Live';
+      };
+      
+      liveEventStream.onerror = () => {
+        dot.classList.remove('live');
+        text.textContent = 'Connection Interrupted';
+      };
+      
+      liveEventStream.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.stats) updateOverviewMetrics(msg.stats);
+        if (msg.activity) updateEngineConsole(msg.activity);
+      };
+
+      // Reload current active tab
+      const currentActiveTab = document.querySelector('.nav-link.active');
+      if (currentActiveTab) {
+        const tabAttr = currentActiveTab.getAttribute('data-view');
+        // Trigger matching functions
+        if (tabAttr === 'subdomains') fetchSubdomains();
+        if (tabAttr === 'urls') fetchUrls();
+        if (tabAttr === 'vulnerabilities') fetchVulnerabilities();
+        if (tabAttr === 'files') fetchFiles();
+        if (tabAttr === 'ports') fetchPorts();
+        if (tabAttr === 'osint') fetchOSINT();
+        if (tabAttr === 'screenshots') fetchScreenshots();
+      }
+      
+      // Close subdomain details drawer
+      closeDrawer();
+    }
+
+    // Update Dashboard Metrics
+    function updateOverviewMetrics(s) {
+      document.getElementById('val-critical').textContent = s.n_critical || 0;
+      document.getElementById('val-high').textContent = s.n_high || 0;
+      document.getElementById('val-medium').textContent = s.n_medium || 0;
+      document.getElementById('val-subdomains').textContent = s.subdomains || 0;
+      document.getElementById('val-live').textContent = s.live_hosts || 0;
+      document.getElementById('val-urls').textContent = s.urls || 0;
+
+      // Progress bars
+      const max = Math.max(1, s.n_critical||0, s.n_high||0, s.n_medium||0, s.n_low||0);
+      document.getElementById('pb-critical').style.width = `${((s.n_critical||0)/max)*100}%`;
+      document.getElementById('pb-high').style.width = `${((s.n_high||0)/max)*100}%`;
+      document.getElementById('pb-medium').style.width = `${((s.n_medium||0)/max)*100}%`;
+      document.getElementById('pb-low').style.width = `${((s.n_low||0)/max)*100}%`;
+
+      document.getElementById('lbl-critical').textContent = s.n_critical || 0;
+      document.getElementById('lbl-high').textContent = s.n_high || 0;
+      document.getElementById('lbl-medium').textContent = s.n_medium || 0;
+      document.getElementById('lbl-low').textContent = s.n_low || 0;
+
+      document.getElementById('val-api').textContent = s.api_eps || 0;
+      document.getElementById('val-cors').textContent = s.cors || 0;
+      document.getElementById('val-secrets').textContent = s.secrets || 0;
+      document.getElementById('val-takeover').textContent = s.takeover || 0;
+    }
+
+    // Console logs update
+    function updateEngineConsole(lines) {
+      const con = document.getElementById('engineConsole');
+      if (lines.length === 0) {
+        con.textContent = 'No current log activity...';
+        return;
+      }
+      con.innerHTML = lines.map(line => {
+        const words = line.split(' ');
+        const tag = words.shift();
+        return `<div class="console-row"><span class="console-tag-prefix">${tag}</span>${words.join(' ')}</div>`;
+      }).join('');
+      con.scrollTop = con.scrollHeight;
+    }
+
+    // Navigation menus
+    document.querySelectorAll('.nav-link').forEach(link => {
+      link.addEventListener('click', () => {
+        document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
+        document.querySelectorAll('.view-section').forEach(v => v.classList.remove('active'));
+        
+        link.classList.add('active');
+        const viewId = `view-${link.getAttribute('data-view')}`;
+        document.getElementById(viewId).classList.add('active');
+      });
+    });
+
+    // Subdomains View API Fetch
+    async function fetchSubdomains() {
+      if (!activeProject) return;
+      const body = document.getElementById('subdomainsListBody');
+      body.innerHTML = `<tr><td colspan="6"><div class="loader"><div class="spinner-icon"></div>Loading subdomain assets...</div></td></tr>`;
+      
+      try {
+        const res = await fetch(`/api/subdomains?workflow=${encodeURIComponent(activeProject)}`);
+        const result = await res.json();
+        subdomainsData = result.data || [];
+        renderSubdomainsRows(subdomainsData);
+      } catch (err) {
+        body.innerHTML = `<tr><td colspan="6" style="color:var(--critical); padding:20px; text-align:center;">Failed to resolve subdomains.</td></tr>`;
+      }
+    }
+
+    function renderSubdomainsRows(data) {
+      const body = document.getElementById('subdomainsListBody');
+      if (!data || data.length === 0) {
+        body.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">No resolved assets found.</td></tr>`;
+        return;
+      }
+      body.innerHTML = data.map(sub => {
+        let codeClass = 'status-dead';
+        if (sub.status >= 200 && sub.status < 300) codeClass = 'status-2xx';
+        else if (sub.status >= 300 && sub.status < 400) codeClass = 'status-3xx';
+        else if (sub.status >= 400 && sub.status < 500) codeClass = 'status-4xx';
+        else if (sub.status >= 500) codeClass = 'status-5xx';
+        
+        return `
+          <tr onclick="clickSubdomain('${sub.host}')">
+            <td><span style="font-weight:600; color:var(--accent-color);">${sub.host}</span></td>
+            <td><span class="status-pill ${codeClass}">${sub.status || 'DEAD'}</span></td>
+            <td style="font-family:var(--font-mono); font-size:12px;">${sub.length || '-'}</td>
+            <td style="color:var(--text-muted); font-size:13px;">${sub.server || '-'}</td>
+            <td>${sub.tech ? `<span style="font-size:11px; background:rgba(255,255,255,0.04); padding:2px 6px; border-radius:4px; font-family:var(--font-mono);">${sub.tech}</span>` : '-'}</td>
+            <td style="font-family:var(--font-mono); font-size:12px; color:var(--text-muted);">${sub.ip || '-'}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function filterSubdomainRows() {
+      const query = document.getElementById('subdomainSearch').value.toLowerCase();
+      const filter = document.getElementById('subdomainStatusFilter').value;
+      
+      const filtered = subdomainsData.filter(sub => {
+        const matchesQuery = sub.host.toLowerCase().includes(query) || 
+                             (sub.server && sub.server.toLowerCase().includes(query)) ||
+                             (sub.tech && sub.tech.toLowerCase().includes(query));
+        
+        let matchesStatus = true;
+        if (filter) {
+          if (filter === "dead") matchesStatus = !sub.status;
+          else if (filter === "3xx") matchesStatus = String(sub.status).startsWith("3");
+          else matchesStatus = String(sub.status) === filter;
+        }
+        return matchesQuery && matchesStatus;
+      });
+      renderSubdomainsRows(filtered);
+    }
+
+    // Subdomain Details Drawer (SpiderSuite layout)
+    function clickSubdomain(host) {
+      activeSubdomain = host;
+      document.getElementById('drawerSubdomainName').textContent = host;
+      document.getElementById('subdomainDrawer').style.display = 'block';
+      switchDrawerTab('endpoints');
+    }
+
+    function closeDrawer() {
+      document.getElementById('subdomainDrawer').style.display = 'none';
+      activeSubdomain = null;
+    }
+
+    async function switchDrawerTab(tab) {
+      document.querySelectorAll('.drawer-tab').forEach(t => t.classList.remove('active'));
+      const activeTab = document.querySelector(`.drawer-tab[data-tab="${tab}"]`);
+      if (activeTab) activeTab.classList.add('active');
+
+      const pane = document.getElementById('drawerContentPane');
+      pane.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">Loading details...</div>';
+      
+      try {
+        if (tab === 'endpoints') {
+          // Find URLs matching this subdomain
+          const res = await fetch(`/api/urls?workflow=${encodeURIComponent(activeProject)}`);
+          const result = await res.json();
+          const matches = (result.data || []).filter(u => u.url.includes(activeSubdomain));
+          
+          if (matches.length === 0) {
+            pane.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">No discovered endpoints for this subdomain.</div>';
+          } else {
+            pane.innerHTML = `<ul style="list-style:none; font-family:var(--font-mono); font-size:12px;">
+              ${matches.map(m => `<li style="padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.02);"><a href="${m.url}" target="_blank" style="color:var(--accent-color);">${m.url}</a></li>`).join('')}
+            </ul>`;
+          }
+        } 
+        else if (tab === 'vulns') {
+          const res = await fetch(`/api/vulnerabilities?workflow=${encodeURIComponent(activeProject)}`);
+          const result = await res.json();
+          const matches = (result.data || []).filter(v => (v.url && v.url.includes(activeSubdomain)) || (v.host && v.host.includes(activeSubdomain)));
+          
+          if (matches.length === 0) {
+            pane.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">No vulnerabilities found on this host.</div>';
+          } else {
+            pane.innerHTML = `<table style="width:100%; border-collapse:collapse; font-size:12px; text-align:left;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border-color); color:var(--text-muted);">
+                  <th style="padding:8px 0;">Alert</th>
+                  <th>Severity</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${matches.map(m => `
+                  <tr style="border-bottom:1px solid rgba(255,255,255,0.02);">
+                    <td style="padding:8px 0; font-weight:600;">${m.name || m.template}</td>
+                    <td><span class="severity-tag ${m.severity}">${m.severity}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>`;
+          }
+        } 
+        else if (tab === 'ports') {
+          const res = await fetch(`/api/ports?workflow=${encodeURIComponent(activeProject)}`);
+          const result = await res.json();
+          // Find host matches
+          const hostData = (result.grouped || []).find(h => activeSubdomain.includes(h.host) || h.host.includes(activeSubdomain));
+          
+          if (!hostData || hostData.ports.length === 0) {
+            pane.innerHTML = '<div style="font-size:12px; color:var(--text-muted);">No open port scan results found for this host.</div>';
+          } else {
+            pane.innerHTML = `<div style="font-size:13px; font-weight:600; margin-bottom:8px;">Open Ports:</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${hostData.ports.map(p => `<span class="status-pill status-3xx">${p}</span>`).join('')}
+              </div>`;
+          }
+        }
+      } catch (err) {
+        pane.innerHTML = '<div style="font-size:12px; color:var(--critical);">Failed to load drawer data.</div>';
+      }
+    }
+
+    // URLs and API Endpoints View
+    async function fetchUrls() {
+      if (!activeProject) return;
+      const body = document.getElementById('urlsListBody');
+      body.innerHTML = `<tr><td colspan="4"><div class="loader"><div class="spinner-icon"></div>Loading URLs...</div></td></tr>`;
+      
+      try {
+        const res = await fetch(`/api/urls?workflow=${encodeURIComponent(activeProject)}`);
+        const result = await res.json();
+        urlsData = result.data || [];
+        renderUrlsRows(urlsData);
+      } catch (err) {
+        body.innerHTML = `<tr><td colspan="4" style="color:var(--critical); padding:20px; text-align:center;">Failed to resolve URLs.</td></tr>`;
+      }
+    }
+
+    function renderUrlsRows(data) {
+      const body = document.getElementById('urlsListBody');
+      if (data.length === 0) {
+        body.innerHTML = `<tr><td colspan="4" style="text-align:center; padding:20px; color:var(--text-muted);">No URLs mapped.</td></tr>`;
+        return;
+      }
+      body.innerHTML = data.map(u => `
+        <tr>
+          <td style="font-family:var(--font-mono); font-size:12.5px; max-width:600px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+            <a href="${u.url}" target="_blank" style="color:var(--text-main); text-decoration:none; border-bottom:1px dashed rgba(255,255,255,0.15);">${u.url}</a>
+          </td>
+          <td><span class="status-pill status-2xx">${u.type}</span></td>
+          <td><span style="font-family:var(--font-mono); font-size:12px;">${u.ext || 'html'}</span></td>
+          <td>
+            <button class="viewer-btn" style="padding:4px 8px; font-size:11px;" onclick="navigator.clipboard.writeText('${u.url}')">Copy</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function filterUrlRows() {
+      const query = document.getElementById('urlSearch').value.toLowerCase();
+      const filter = document.getElementById('urlTypeFilter').value;
+      const filtered = urlsData.filter(u => {
+        const matchesQuery = u.url.toLowerCase().includes(query);
+        const matchesFilter = filter ? u.type === filter : true;
+        return matchesQuery && matchesFilter;
+      });
+      renderUrlsRows(filtered);
+    }
+
+    // Vulnerabilities View
+    async function fetchVulnerabilities() {
+      if (!activeProject) return;
+      const body = document.getElementById('vulnsListBody');
+      body.innerHTML = `<tr><td colspan="5"><div class="loader"><div class="spinner-icon"></div>Loading vulnerability alerts...</div></td></tr>`;
+      
+      try {
+        const res = await fetch(`/api/vulnerabilities?workflow=${encodeURIComponent(activeProject)}`);
+        const result = await res.json();
+        vulnsData = result.data || [];
+        renderVulnRows(vulnsData);
+      } catch (err) {
+        body.innerHTML = `<tr><td colspan="5" style="color:var(--critical); padding:20px; text-align:center;">Failed to fetch vulnerabilities.</td></tr>`;
+      }
+    }
+
+    function renderVulnRows(data) {
+      const body = document.getElementById('vulnsListBody');
+      if (data.length === 0) {
+        body.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:20px; color:var(--text-muted);">No alerts discovered.</td></tr>`;
+        return;
+      }
+      body.innerHTML = data.map(v => `
+        <tr>
+          <td><span style="font-weight:700;">${v.name || v.template}</span></td>
+          <td><span class="severity-tag ${v.severity}">${v.severity}</span></td>
+          <td style="font-family:var(--font-mono); font-size:12px; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+            <a href="${v.url || v.host}" target="_blank" style="color:var(--accent-color);">${v.url || v.host}</a>
+          </td>
+          <td><span class="status-pill status-dead" style="text-transform:uppercase; font-size:10px;">${v.type || 'NUCLEI'}</span></td>
+          <td style="font-family:var(--font-mono); font-size:11.5px; color:var(--text-muted); max-width:250px; overflow:hidden; text-overflow:ellipsis;">${v.extracted || '-'}</td>
+        </tr>
+      `).join('');
+    }
+
+    function filterVulnRows() {
+      const query = document.getElementById('vulnSearch').value.toLowerCase();
+      const filter = document.getElementById('vulnSeverityFilter').value;
+      const filtered = vulnsData.filter(v => {
+        const matchesQuery = (v.name && v.name.toLowerCase().includes(query)) ||
+                             (v.template && v.template.toLowerCase().includes(query)) ||
+                             (v.url && v.url.toLowerCase().includes(query)) ||
+                             (v.host && v.host.toLowerCase().includes(query));
+        const matchesFilter = filter ? v.severity === filter : true;
+        return matchesQuery && matchesFilter;
+      });
+      renderVulnRows(filtered);
+    }
+
+    // Files Explorer View (SpiderSuite nested folder layout)
+    async function fetchFiles() {
+      if (!activeProject) return;
+      const list = document.getElementById('explorerFilesList');
+      list.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:10px;">Loading tree...</div>';
+      
+      try {
+        const res = await fetch(`/api/files?workflow=${encodeURIComponent(activeProject)}`);
+        const data = await res.json();
+        filesData = data.files || [];
+        renderFilesList();
+      } catch (err) {
+        list.innerHTML = '<div style="font-size:12px; color:var(--critical); padding:10px;">Failed to scan files.</div>';
+      }
+    }
+
+    function renderFilesList() {
+      const list = document.getElementById('explorerFilesList');
+      const extFilter = document.getElementById('fileExtSelector').value;
+      
+      const filtered = filesData.filter(f => {
+        return extFilter ? f.ext === extFilter : true;
+      });
+
+      if (filtered.length === 0) {
+        list.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:10px;">No matching files.</div>';
+        return;
+      }
+
+      // Build folder tree structure
+      const tree = {};
+      filtered.forEach(f => {
+        const parts = f.path.split('/');
+        let current = tree;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const part = parts[i];
+          if (!current[part]) {
+            current[part] = { _dirs: {}, _files: [] };
+          }
+          current = current[part]._dirs;
+        }
+        const fileObj = { name: parts[parts.length - 1], path: f.path, size: f.size };
+        
+        // Find parent dir container
+        let parent = tree;
+        for (let i = 0; i < parts.length - 1; i++) {
+          parent = parent[parts[i]];
+        }
+        if (parts.length === 1) {
+          if (!tree._rootFiles) tree._rootFiles = [];
+          tree._rootFiles.push(fileObj);
+        } else {
+          parent._files.push(fileObj);
+        }
+      });
+
+      // Helper to render tree recursively
+      function renderNode(node, name, depth = 0) {
+        let html = '';
+        const padding = depth * 12;
+        if (name) {
+          html += `
+            <div style="padding-left: ${padding}px; font-weight: 700; font-size: 11px; text-transform: uppercase; color: var(--text-muted); margin: 6px 0 4px 0; display: flex; align-items: center; gap: 6px;">
+              📁 ${name}
+            </div>
+          `;
+        }
+        
+        // Render subfolders
+        if (node._dirs) {
+          Object.keys(node._dirs).forEach(dirName => {
+            html += renderNode(node[dirName], dirName, depth + 1);
+          });
+        }
+        
+        // Render files
+        const files = node._files || [];
+        files.forEach(f => {
+          const displaySize = (f.size / 1024).toFixed(1) + ' KB';
+          html += `
+            <div class="file-item" style="margin-left: ${padding + 8}px;" data-path="${f.path}" onclick="loadFileContent('${f.path}')">
+              <span>📄 ${f.name}</span>
+              <span class="file-meta">${displaySize}</span>
+            </div>
+          `;
+        });
+        
+        return html;
+      }
+
+      let treeHtml = '';
+      // Render root folders
+      Object.keys(tree).forEach(k => {
+        if (k !== '_rootFiles') {
+          treeHtml += renderNode(tree[k], k, 0);
+        }
+      });
+      // Render root files
+      if (tree._rootFiles) {
+        tree._rootFiles.forEach(f => {
+          const displaySize = (f.size / 1024).toFixed(1) + ' KB';
+          treeHtml += `
+            <div class="file-item" data-path="${f.path}" onclick="loadFileContent('${f.path}')">
+              <span>📄 ${f.name}</span>
+              <span class="file-meta">${displaySize}</span>
+            </div>
+          `;
+        });
+      }
+
+      list.innerHTML = treeHtml;
+    }
+
+    async function loadFileContent(filePath) {
+      document.querySelectorAll('.file-item').forEach(i => i.classList.remove('active'));
+      const activeItem = document.querySelector(`.file-item[data-path="${filePath}"]`);
+      if (activeItem) activeItem.classList.add('active');
+
+      document.getElementById('activeFileName').textContent = filePath;
+      const viewer = document.getElementById('viewerTextBody');
+      viewer.textContent = 'Fetching file contents...';
+
+      try {
+        const res = await fetch(`/api/file/content?workflow=${encodeURIComponent(activeProject)}&path=${encodeURIComponent(filePath)}`);
+        const data = await res.json();
+        viewer.textContent = data.content || '[Empty File]';
+      } catch (err) {
+        viewer.textContent = 'Error: Could not retrieve contents.';
+      }
+    }
+
+    function copyViewerText() {
+      const txt = document.getElementById('viewerTextBody').textContent;
+      navigator.clipboard.writeText(txt);
+    }
+
+    // Ports & Services View
+    async function fetchPorts() {
+      if (!activeProject) return;
+      const body = document.getElementById('portsListBody');
+      body.innerHTML = `<tr><td colspan="2"><div class="loader"><div class="spinner-icon"></div>Loading ports...</div></td></tr>`;
+      
+      try {
+        const res = await fetch(`/api/ports?workflow=${encodeURIComponent(activeProject)}`);
+        const result = await res.json();
+        
+        if (result.grouped.length === 0) {
+          body.innerHTML = `<tr><td colspan="2" style="text-align:center; padding:20px; color:var(--text-muted);">No ports resolved.</td></tr>`;
+          return;
+        }
+        
+        body.innerHTML = result.grouped.map(h => `
+          <tr>
+            <td style="font-family:var(--font-mono); font-weight:700; color:var(--text-main);">${h.host}</td>
+            <td>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${h.ports.map(p => `<span class="status-pill status-3xx">${p}</span>`).join('')}
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        body.innerHTML = `<tr><td colspan="2" style="color:var(--critical); padding:20px; text-align:center;">Failed to resolve ports.</td></tr>`;
+      }
+    }
+
+    // OSINT Page View
+    async function fetchOSINT() {
+      if (!activeProject) return;
+      const emails = document.getElementById('osintEmails');
+      const spf = document.getElementById('osintSpf');
+      const cloud = document.getElementById('osintCloud');
+      
+      emails.innerHTML = '<li style="color:var(--text-muted);">Loading...</li>';
+      spf.innerHTML = '<li style="color:var(--text-muted);">Loading...</li>';
+      cloud.innerHTML = '<li style="color:var(--text-muted);">Loading...</li>';
+      
+      try {
+        const res = await fetch(`/api/osint?workflow=${encodeURIComponent(activeProject)}`);
+        const data = await res.json();
+        
+        if (data.emails.length === 0) {
+          emails.innerHTML = '<li style="color:var(--text-muted);">No corporate emails found</li>';
+        } else {
+          emails.innerHTML = data.emails.map(e => `<li>${e.email}</li>`).join('');
+        }
+
+        if (data.spf_dmarc.length === 0) {
+          spf.innerHTML = '<li style="color:var(--text-muted);">No verification details.</li>';
+        } else {
+          spf.innerHTML = data.spf_dmarc.map(s => {
+            const hasVuln = s.toLowerCase().includes('weak') || s.toLowerCase().includes('no');
+            const color = hasVuln ? 'var(--critical)' : 'var(--text-main)';
+            return `<li style="color:${color};">${s}</li>`;
+          }).join('');
+        }
+
+        const bucketFiles = [...data.s3, ...data.gcs];
+        if (bucketFiles.length === 0) {
+          cloud.innerHTML = '<li style="color:var(--text-muted);">No cloud storage files recorded.</li>';
+        } else {
+          cloud.innerHTML = bucketFiles.map(b => `<li>${b}</li>`).join('');
+        }
+      } catch (err) {
+        emails.innerHTML = '<li style="color:var(--critical);">Error loading OSINT data.</li>';
+      }
+    }
+
+    // Screenshots View Page
+    async function fetchScreenshots() {
+      if (!activeProject) return;
+      const grid = document.getElementById('screenshotsGrid');
+      grid.innerHTML = '<div class="loader" style="grid-column: 1 / -1;"><div class="spinner-icon"></div>Loading visual database...</div>';
+      
+      try {
+        const res = await fetch(`/api/screenshots?workflow=${encodeURIComponent(activeProject)}`);
+        const data = await res.json();
+        
+        if (data.files.length === 0) {
+          grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:48px 0; color:var(--text-muted);">No screenshots recorded.</div>';
+          return;
+        }
+        
+        grid.innerHTML = data.files.map(img => `
+          <div class="gallery-card" onclick="zoomImage('/screenshots/${img.path}')">
+            <div class="img-container">
+              <img src="/screenshots/${img.path}?workflow=${encodeURIComponent(activeProject)}" alt="${img.name}" loading="lazy">
+            </div>
+            <div class="img-title">${img.name}</div>
+          </div>
+        `).join('');
+      } catch (err) {
+        grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:var(--critical);">Failed to load screenshot database.</div>';
+      }
+    }
+
+    function zoomImage(url) {
+      const box = document.getElementById('imgLightbox');
+      const img = document.getElementById('lightboxImg');
+      box.style.display = 'flex';
+      img.src = `${url}?workflow=${encodeURIComponent(activeProject)}`;
+    }
+
+    window.addEventListener('load', () => {
+      loadProjects();
+      setInterval(pollTasks, 3000); // Poll task queue
+    });
+
+    async function triggerScan() {
+      const target = document.getElementById('scanTarget').value;
+      const flags = document.getElementById('scanFlags').value;
+      if (!target) return alert('Target is required.');
+      
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({target, flags})
+        });
+        const data = await res.json();
+        if (data.scan_id) {
+          document.getElementById('scanModal').style.display='none';
+          pollTasks();
+        } else {
+          alert('Error: ' + data.error);
+        }
+      } catch (err) {
+        alert('Failed to launch scan');
+      }
+    }
+
+    async function pollTasks() {
+      try {
+        const res = await fetch('/api/tasks');
+        const data = await res.json();
+        const tbody = document.getElementById('tasksListBody');
+        const tasks = Object.values(data.tasks || {});
+        if (tasks.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="3" style="text-align:center; padding:16px; color:var(--text-muted);">No background tasks.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = tasks.sort((a,b)=>b.timestamp-a.timestamp).map(t => {
+          let statusColor = 'var(--text-muted)';
+          if (t.status === 'running') statusColor = 'var(--accent-color)';
+          else if (t.status === 'completed') statusColor = 'var(--low)';
+          else if (t.status.includes('failed') || t.status.includes('error')) statusColor = 'var(--critical)';
+          return `<tr>
+            <td style="font-weight:700;">${t.target}</td>
+            <td style="font-family:var(--font-mono); font-size:12px;">${t.flags}</td>
+            <td style="color:${statusColor}; font-weight:600; text-transform:uppercase; font-size:11px;">${t.status}</td>
+          </tr>`;
+        }).join('');
+      } catch (e) { console.error('Poll tasks failed', e); }
+    }
+  </script>
+</body>
+</html>

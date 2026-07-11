@@ -1,436 +1,458 @@
 #!/usr/bin/env python3
 """
-Eagle Eye — Real-Time Recon Dashboard  (ui/server.py)
-Serves a live web dashboard with SSE for real-time stat updates.
-Usage: python3 ui/server.py [--workflow ~/Recon/workflows/Target] [--port 7777]
+Eagle Eye — Professional Recon Dashboard
+Usage: python3 ui/server.py [--port 7777] [--workflow ~/Recon/workflows/Target]
 """
-
-import argparse
-import json
-import os
-import re
-import sys
-import time
+import argparse, json, os, re, time, subprocess, threading, uuid
 from pathlib import Path
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
 
-# ui/ is the base dir — gen_report is alongside this file
-UI_DIR = Path(__file__).parent
-sys.path.insert(0, str(UI_DIR))
+# ── Task Queue System ─────────────────────────────────────────────────────────
+SCAN_QUEUE = []
+ACTIVE_SCANS = {}
 
-ANSI_RE = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
-strip_ansi = lambda s: ANSI_RE.sub('', s)
+def scan_worker():
+    while True:
+        if SCAN_QUEUE:
+            scan = SCAN_QUEUE.pop(0)
+            sid = scan['id']
+            ACTIVE_SCANS[sid]['status'] = 'running'
+            
+            # Execute recon.sh
+            cmd = ['bash', str(Path.cwd().parent / 'recon.sh'), '-d', scan['target']]
+            if scan.get('company'): cmd.extend(['-c', scan['company']])
+            if scan.get('flags'): cmd.extend(scan['flags'].split())
+            
+            try:
+                p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                ACTIVE_SCANS[sid]['pid'] = p.pid
+                p.wait()
+                ACTIVE_SCANS[sid]['status'] = 'completed' if p.returncode == 0 else 'failed'
+            except Exception as e:
+                ACTIVE_SCANS[sid]['status'] = f'error: {e}'
+        time.sleep(1)
 
-def read_lines(path):
+threading.Thread(target=scan_worker, daemon=True).start()
+# ──────────────────────────────────────────────────────────────────────────────
+
+UI_DIR   = Path(__file__).parent
+ROOT_DIR = UI_DIR.parent
+
+ANSI = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
+strip = lambda s: ANSI.sub('', s).strip()
+
+# ── Data helpers ──────────────────────────────────────────────────────────────
+def lines(path):
     try:
         p = Path(path)
-        if not p.is_file() or p.stat().st_size == 0:
-            return []
-        return [strip_ansi(l.strip()) for l in p.read_text(errors='ignore').splitlines() if l.strip()]
-    except Exception:
-        return []
+        if not p.is_file(): return []
+        return [strip(l) for l in p.read_text(errors='ignore').splitlines() if strip(l)]
+    except: return []
 
-def count_file(path):
-    return len(read_lines(path))
+def count(path): return len(lines(path))
 
-def collect_stats(workflow_dir):
-    d = Path(workflow_dir)
-    if not d.is_dir():
-        return {}
-    sub   = d / 'subdomains'
-    urls  = d / 'urls'
-    js    = d / 'js'
-    intel = d / 'intel'
-    api   = d / 'api'
-    scan  = d / 'automation_scanners'
-    cors  = d / 'cors'
-    vuln  = d / 'vulnerabilities'
+def parse_httpx_json(path):
+    """Parse httpx -json output into list of dicts."""
+    results = []
+    for raw in lines(path):
+        try:
+            d = json.loads(raw)
+            results.append({
+                'host':    d.get('host', d.get('input', '')),
+                'url':     d.get('url', ''),
+                'status':  d.get('status-code', 0),
+                'title':   d.get('title', ''),
+                'ip':      d.get('host', ''),
+                'server':  d.get('webserver', ''),
+                'tech':    ', '.join(d.get('tech', [])),
+                'length':  d.get('content-length', 0),
+                'cdn':     d.get('cdn', False),
+            })
+        except: pass
+    return results
 
-    def nuclei_sev(sev):
-        lines = read_lines(scan / 'nuclei-results.txt')
-        return sum(1 for l in lines if f'[{sev}]' in l.lower())
+def parse_nuclei(path):
+    results = []
+    for raw in lines(path):
+        try:
+            d = json.loads(raw)
+            results.append({
+                'template':  d.get('template-id', ''),
+                'name':      d.get('info', {}).get('name', ''),
+                'severity':  d.get('info', {}).get('severity', 'info').lower(),
+                'host':      d.get('host', ''),
+                'url':       d.get('matched-at', ''),
+                'type':      d.get('type', ''),
+                'extracted': ', '.join(d.get('extracted-results', [])),
+            })
+        except:
+            # Fallback: plain text line
+            sev = 'info'
+            for s in ['critical','high','medium','low','info']:
+                if f'[{s}]' in raw.lower(): sev = s; break
+            if raw: results.append({'template':'','name':raw[:120],'severity':sev,'host':'','url':raw,'type':'text','extracted':''})
+    return results
 
-    def osint_emails():
-        return count_file(intel / 'osint' / 'emails-found.txt')
+def parse_ports(path):
+    """Parse nmap/naabu output."""
+    results = []
+    for l in lines(path):
+        m = re.match(r'([\d\.]+):(\d+)', l)
+        if m: results.append({'host': m.group(1), 'port': int(m.group(2)), 'service': '', 'raw': l})
+        elif l: results.append({'host': l, 'port': 0, 'service': '', 'raw': l})
+    return results
 
-    def spoof_risk():
-        txt = '\n'.join(read_lines(intel / 'osint' / 'spf-dmarc.txt'))
-        return 1 if ('NO SPF' in txt or 'NO DMARC' in txt or 'p=none' in txt) else 0
+def parse_cors(path):
+    results = []
+    for l in lines(path):
+        issue = ''
+        if re.search(r'wildcard|\*', l, re.I): issue = 'Wildcard Origin'
+        elif re.search(r'null', l, re.I): issue = 'Null Origin'
+        elif l.startswith('http://'): issue = 'HTTP Origin Reflected'
+        else: issue = 'CORS Flagged'
+        if l: results.append({'url': l, 'issue': issue})
+    return results
 
-    def sqli_hits():
-        d2 = vuln / 'sqli'
-        if not d2.is_dir(): return 0
-        return sum(1 for f in d2.rglob('*.txt') if 'injectable' in f.read_text(errors='ignore').lower())
+def parse_secrets(path):
+    results = []
+    for l in lines(path):
+        kind = 'Secret'
+        for k in ['api_key','token','password','secret','aws','private','jwt']:
+            if k in l.lower(): kind = k.upper().replace('_',' '); break
+        results.append({'line': l, 'type': kind})
+    return results
 
-    def ssti_hits():
-        return count_file(vuln / 'ssti' / 'ssti-hits.txt')
+def parse_emails(path):
+    return [{'email': l, 'domain': l.split('@')[-1] if '@' in l else ''} for l in lines(path)]
 
-    def cache_poison():
-        return count_file(vuln / 'cache-poison' / 'poisoned.txt')
+def collect_stats(wf):
+    d = Path(wf)
+    sub  = d/'subdomains'; urls = d/'urls'; js = d/'js'
+    scan = d/'automation_scanners'; intel = d/'intel'
+    api  = d/'api'; cors = d/'cors'; vuln = urls/'vulnerable'
 
-    screenshots = 0
-    ss_dir = d / 'screenshots'
-    if ss_dir.is_dir():
-        screenshots = len(list(ss_dir.rglob('*.png'))) + len(list(ss_dir.rglob('*.jpg')))
+    def nsev(s): return sum(1 for l in lines(scan/'nuclei-results.txt') if f'[{s}]' in l.lower())
+    ss = d/'screenshots'
+    shots = len(list(ss.rglob('*.png')))+len(list(ss.rglob('*.jpg'))) if ss.is_dir() else 0
 
     return {
-        'subdomains':    count_file(sub / 'final-subdomains.txt'),
-        'live_hosts':    count_file(sub / 'live-hosts.txt'),
-        'ips':           count_file((d / 'ips') / 'final-ips.txt'),
-        'urls':          count_file(urls / 'final-urls.txt'),
-        'js_files':      count_file(js / 'final-js.txt'),
-        'params':        count_file(urls / 'final-params.txt'),
-        'open_ports':    count_file(intel / 'all-open-ports.txt'),
-        'api_endpoints': count_file(api / 'all-endpoints.txt'),
-        'nuclei_total':  count_file(scan / 'nuclei-results.txt'),
-        'nuclei_critical': nuclei_sev('critical'),
-        'nuclei_high':     nuclei_sev('high'),
-        'nuclei_medium':   nuclei_sev('medium'),
-        'nuclei_low':      nuclei_sev('low'),
-        'takeover':      count_file(sub / 'final-takeover.txt'),
-        'cors_flagged':  len([l for l in read_lines(cors / 'final-cors.txt')
-                              if re.search(r'wildcard|origin.*null|http://', l, re.I)]),
-        'js_secrets':    count_file(js / 'analysis' / 'js-secrets-found.txt'),
-        'screenshots':   screenshots,
-        'shodan_cves':   count_file(intel / 'shodan' / 'cves.txt'),
-        'emails':        osint_emails(),
-        'spoof_risk':    spoof_risk(),
-        'sqli_hits':     sqli_hits(),
-        'ssti_hits':     ssti_hits(),
-        'cache_poison':  cache_poison(),
-        'smuggling':     count_file(vuln / 'smuggling' / 'smuggling-candidates.txt'),
-        'timestamp':     time.time(),
-        'target':        d.name,
+        'subdomains': count(sub/'final-subdomains.txt'),
+        'live_hosts': count(sub/'live-hosts.txt'),
+        'ips':        count((d/'ips')/'final-ips.txt'),
+        'urls':       count(urls/'final-urls.txt'),
+        'js_files':   count(js/'final-js.txt'),
+        'params':     count(urls/'final-params.txt'),
+        'open_ports': count(intel/'all-open-ports.txt'),
+        'api_eps':    count(api/'all-endpoints.txt'),
+        'nuclei':     count(scan/'nuclei-results.txt'),
+        'n_critical': nsev('critical'), 'n_high': nsev('high'),
+        'n_medium':   nsev('medium'),   'n_low':  nsev('low'),
+        'takeover':   count(sub/'final-takeover.txt'),
+        'cors':       count(cors/'final-cors.txt'),
+        'secrets':    count(js/'analysis'/'js-secrets-found.txt'),
+        'screenshots':shots,
+        'cves':       count(intel/'shodan'/'cves.txt'),
+        'emails':     count(intel/'osint'/'emails-found.txt'),
+        'sqli':       count((d/'urls'/'vulnerable'/'sqli')/'ssti-hits.txt'),
+        'target':     d.name, 'ts': time.time(),
     }
 
-def tail_log(workflow_dir, n=80):
-    d = Path(workflow_dir)
-    lines = []
+def tail_activity(wf, n=60):
+    d = Path(wf); lines_out = []
     try:
-        files = sorted(d.rglob('*.txt'),
-                       key=lambda p: p.stat().st_mtime if p.is_file() else 0,
-                       reverse=True)[:10]
+        files = sorted(d.rglob('*.txt'), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True)[:8]
         for f in files:
-            raw = read_lines(f)[-20:]
-            lines += [f'[{f.relative_to(d)}] {l}' for l in raw]
-    except Exception:
-        pass
-    return lines[-n:]
+            for l in lines(f)[-15:]:
+                lines_out.append(f'[{f.relative_to(d)}] {l}')
+    except: pass
+    return lines_out[-n:]
 
-def list_workflows(recon_dir):
-    rd = Path(recon_dir) / 'workflows'
-    if not rd.is_dir():
-        return []
+def list_workflows(base):
+    rd = Path(base)/'workflows'
+    if not rd.is_dir(): return []
     return sorted([str(p) for p in rd.iterdir() if p.is_dir()])
 
-# ── Embedded HTML Dashboard ───────────────────────────────────
-HTML = r"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Eagle Eye — Live Dashboard</title>
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-*{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#0a0c10;--panel:#111318;--border:#1e2230;--accent:#00d4ff;
-  --accent2:#7c3aed;--green:#22c55e;--red:#ef4444;--yellow:#f59e0b;
-  --text:#e2e8f0;--dim:#64748b;--mono:'JetBrains Mono',monospace;
-}
-body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;min-height:100vh}
-header{
-  background:linear-gradient(135deg,#0d1117 0%,#111827 100%);
-  border-bottom:1px solid var(--border);
-  padding:16px 28px;display:flex;align-items:center;gap:16px;
-  box-shadow:0 4px 24px rgba(0,212,255,.08);
-}
-.logo{font-size:22px;font-weight:700;
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
-  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
-.logo span{font-size:12px;font-weight:400;color:var(--dim);-webkit-text-fill-color:var(--dim);margin-left:8px}
-.hdr-right{margin-left:auto;display:flex;align-items:center;gap:12px}
-#live-dot{width:8px;height:8px;border-radius:50%;background:var(--green);
-  box-shadow:0 0 8px var(--green);animation:pulse 2s infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
-select{background:var(--panel);border:1px solid var(--border);color:var(--text);
-  padding:6px 12px;border-radius:8px;font-size:13px;outline:none;cursor:pointer}
-select:focus{border-color:var(--accent)}
-.layout{display:grid;grid-template-columns:1fr 340px;gap:0;height:calc(100vh - 61px)}
-.main{overflow-y:auto;padding:24px}
-.sidebar{border-left:1px solid var(--border);overflow-y:auto;display:flex;flex-direction:column}
-h2{font-size:13px;font-weight:600;color:var(--dim);text-transform:uppercase;
-   letter-spacing:.08em;margin-bottom:16px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px;margin-bottom:24px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;
-  padding:16px;cursor:default;transition:border-color .2s,transform .15s;position:relative;overflow:hidden}
-.card::before{content:'';position:absolute;inset:0;
-  background:linear-gradient(135deg,rgba(0,212,255,.04),transparent);pointer-events:none}
-.card:hover{border-color:var(--accent);transform:translateY(-1px)}
-.card-num{font-size:30px;font-weight:700;font-family:var(--mono);
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
-  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
-.card-num.danger{background:linear-gradient(135deg,var(--red),#f97316);
-  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
-.card-num.warn{background:linear-gradient(135deg,var(--yellow),#f97316);
-  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
-.card-num.ok{background:linear-gradient(135deg,var(--green),#06b6d4);
-  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
-.card-label{font-size:11px;color:var(--dim);margin-top:4px;font-weight:500;text-transform:uppercase;letter-spacing:.05em}
-.sev-bar-wrap{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:24px}
-.sev-row{display:flex;align-items:center;gap:12px;margin-bottom:10px}
-.sev-row:last-child{margin-bottom:0}
-.sev-label{width:64px;font-size:12px;font-weight:500;color:var(--dim)}
-.sev-track{flex:1;height:8px;background:#1e2230;border-radius:4px;overflow:hidden}
-.sev-fill{height:100%;border-radius:4px;transition:width .6s ease}
-.sev-fill.critical{background:linear-gradient(90deg,#ef4444,#dc2626)}
-.sev-fill.high{background:linear-gradient(90deg,#f97316,#ea580c)}
-.sev-fill.medium{background:linear-gradient(90deg,#f59e0b,#d97706)}
-.sev-fill.low{background:linear-gradient(90deg,#22c55e,#16a34a)}
-.sev-num{width:36px;text-align:right;font-family:var(--mono);font-size:13px;color:var(--text)}
-.log-wrap{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;flex:1}
-.log-box{font-family:var(--mono);font-size:11px;color:#94a3b8;
-  height:300px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;line-height:1.6}
-.log-box::-webkit-scrollbar{width:4px}
-.log-box::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
-.log-line{padding:1px 0;border-bottom:1px solid rgba(255,255,255,.03)}
-.log-line .path{color:var(--accent);opacity:.7}
-#status-bar{padding:10px 28px;border-top:1px solid var(--border);
-  font-size:11px;color:var(--dim);display:flex;gap:16px}
-#last-update{margin-left:auto}
-.sidebar-inner{padding:20px}
-</style>
-</head>
-<body>
-<header>
-  <div class="logo">🦅 Eagle Eye <span>Recon Dashboard v3</span></div>
-  <div class="hdr-right">
-    <select id="target-sel" onchange="setTarget(this.value)">
-      <option value="">— Select target —</option>
-    </select>
-    <div id="live-dot" title="Live updates active"></div>
-  </div>
-</header>
-<div class="layout">
-  <div class="main">
-    <h2>Recon Overview</h2>
-    <div class="grid" id="stat-grid">
-      <div class="card"><div class="card-num ok"     id="s-subdomains">—</div><div class="card-label">Subdomains</div></div>
-      <div class="card"><div class="card-num ok"     id="s-live">—</div><div class="card-label">Live Hosts</div></div>
-      <div class="card"><div class="card-num"        id="s-ips">—</div><div class="card-label">IP Addresses</div></div>
-      <div class="card"><div class="card-num"        id="s-ports">—</div><div class="card-label">Open Ports</div></div>
-      <div class="card"><div class="card-num"        id="s-urls">—</div><div class="card-label">URLs</div></div>
-      <div class="card"><div class="card-num"        id="s-js">—</div><div class="card-label">JS Files</div></div>
-      <div class="card"><div class="card-num"        id="s-params">—</div><div class="card-label">Parameters</div></div>
-      <div class="card"><div class="card-num"        id="s-api">—</div><div class="card-label">API Endpoints</div></div>
-      <div class="card"><div class="card-num danger" id="s-nuclei">—</div><div class="card-label">Nuclei Hits</div></div>
-      <div class="card"><div class="card-num danger" id="s-takeover">—</div><div class="card-label">Takeover Risk</div></div>
-      <div class="card"><div class="card-num warn"   id="s-cors">—</div><div class="card-label">CORS Flagged</div></div>
-      <div class="card"><div class="card-num warn"   id="s-secrets">—</div><div class="card-label">JS Secrets</div></div>
-      <div class="card"><div class="card-num warn"   id="s-emails">—</div><div class="card-label">Emails Found</div></div>
-      <div class="card"><div class="card-num danger" id="s-sqli">—</div><div class="card-label">SQLi Hits</div></div>
-      <div class="card"><div class="card-num danger" id="s-ssti">—</div><div class="card-label">SSTI Hits</div></div>
-      <div class="card"><div class="card-num warn"   id="s-cache">—</div><div class="card-label">Cache Poison</div></div>
-      <div class="card"><div class="card-num warn"   id="s-smug">—</div><div class="card-label">Smuggling</div></div>
-      <div class="card"><div class="card-num danger" id="s-spoof">—</div><div class="card-label">Spoof Risk</div></div>
-      <div class="card"><div class="card-num"        id="s-screenshots">—</div><div class="card-label">Screenshots</div></div>
-      <div class="card"><div class="card-num danger" id="s-cves">—</div><div class="card-label">Known CVEs</div></div>
-    </div>
-    <h2>Nuclei Severity</h2>
-    <div class="sev-bar-wrap">
-      <div class="sev-row"><span class="sev-label">Critical</span><div class="sev-track"><div class="sev-fill critical" id="bar-critical" style="width:0%"></div></div><span class="sev-num" id="num-critical">0</span></div>
-      <div class="sev-row"><span class="sev-label">High</span><div class="sev-track"><div class="sev-fill high" id="bar-high" style="width:0%"></div></div><span class="sev-num" id="num-high">0</span></div>
-      <div class="sev-row"><span class="sev-label">Medium</span><div class="sev-track"><div class="sev-fill medium" id="bar-medium" style="width:0%"></div></div><span class="sev-num" id="num-medium">0</span></div>
-      <div class="sev-row"><span class="sev-label">Low</span><div class="sev-track"><div class="sev-fill low" id="bar-low" style="width:0%"></div></div><span class="sev-num" id="num-low">0</span></div>
-    </div>
-  </div>
-  <div class="sidebar">
-    <div class="sidebar-inner" style="flex:1">
-      <h2>Live Activity Log</h2>
-      <div class="log-wrap">
-        <div class="log-box" id="log-box">Waiting for target selection…</div>
-      </div>
-    </div>
-  </div>
-</div>
-<div id="status-bar">
-  <span id="status-msg">No target selected</span>
-  <span id="last-update">—</span>
-</div>
-<script>
-let es = null;
-async function loadTargets() {
-  const r = await fetch('/api/targets');
-  const data = await r.json();
-  const sel = document.getElementById('target-sel');
-  data.targets.forEach(t => {
-    const o = document.createElement('option');
-    o.value = t.path; o.textContent = t.name;
-    sel.appendChild(o);
-  });
-}
-function setTarget(path) {
-  if (!path) return;
-  if (es) es.close();
-  document.getElementById('status-msg').textContent = 'Connecting…';
-  es = new EventSource(`/api/stream?workflow=${encodeURIComponent(path)}`);
-  es.onmessage = e => {
-    const d = JSON.parse(e.data);
-    if (d.type === 'stats') updateStats(d.stats);
-    if (d.type === 'log')   updateLog(d.lines);
-  };
-  const dot = document.getElementById('live-dot');
-  es.onerror = () => { dot.style.background='#ef4444'; dot.style.boxShadow='0 0 8px #ef4444'; };
-  es.onopen  = () => { dot.style.background='#22c55e'; dot.style.boxShadow='0 0 8px #22c55e'; };
-}
-function updateStats(s) {
-  const set = (id, val) => { const el = document.getElementById(id); if(el) el.textContent = val; };
-  set('s-subdomains', s.subdomains ?? 0);
-  set('s-live',       s.live_hosts ?? 0);
-  set('s-ips',        s.ips ?? 0);
-  set('s-ports',      s.open_ports ?? 0);
-  set('s-urls',       s.urls ?? 0);
-  set('s-js',         s.js_files ?? 0);
-  set('s-params',     s.params ?? 0);
-  set('s-api',        s.api_endpoints ?? 0);
-  set('s-nuclei',     s.nuclei_total ?? 0);
-  set('s-takeover',   s.takeover ?? 0);
-  set('s-cors',       s.cors_flagged ?? 0);
-  set('s-secrets',    s.js_secrets ?? 0);
-  set('s-emails',     s.emails ?? 0);
-  set('s-sqli',       s.sqli_hits ?? 0);
-  set('s-ssti',       s.ssti_hits ?? 0);
-  set('s-cache',      s.cache_poison ?? 0);
-  set('s-smug',       s.smuggling ?? 0);
-  set('s-spoof',      s.spoof_risk ?? 0);
-  set('s-screenshots',s.screenshots ?? 0);
-  set('s-cves',       s.shodan_cves ?? 0);
-  const sevs = ['critical','high','medium','low'];
-  const maxSev = Math.max(1, ...sevs.map(k => s[`nuclei_${k}`] ?? 0));
-  sevs.forEach(k => {
-    const n = s[`nuclei_${k}`] ?? 0;
-    document.getElementById(`bar-${k}`).style.width = ((n/maxSev)*100)+'%';
-    document.getElementById(`num-${k}`).textContent = n;
-  });
-  document.getElementById('last-update').textContent = 'Updated: ' + new Date().toLocaleTimeString();
-  document.getElementById('status-msg').textContent = `Target: ${s.target || '—'}`;
-}
-function updateLog(lines) {
-  const box = document.getElementById('log-box');
-  box.innerHTML = lines.map(l => {
-    const m = l.match(/^\[([^\]]+)\]\s*(.*)/);
-    if (m) return `<div class="log-line"><span class="path">[${m[1]}]</span> ${esc(m[2])}</div>`;
-    return `<div class="log-line">${esc(l)}</div>`;
-  }).join('');
-  box.scrollTop = box.scrollHeight;
-}
-function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-loadTargets();
-</script>
-</body>
-</html>"""
+# ── API dispatch ──────────────────────────────────────────────────────────────
+def api_subdomains(wf):
+    d = Path(wf)
+    # Try rich httpx JSON first
+    rich = parse_httpx_json(d/'subdomains'/'httpx-output.json')
+    if not rich:
+        rich = parse_httpx_json(d/'subdomains'/'live-httpx.json')
+    if rich: return {'data': rich, 'source': 'httpx'}
+    # Fallback: plain text
+    live = set(lines(d/'subdomains'/'live-hosts.txt'))
+    data = []
+    for h in lines(d/'subdomains'/'final-subdomains.txt'):
+        data.append({'host': h, 'url': f'https://{h}', 'status': 200 if h in live else 0,
+                     'title': '', 'ip': '', 'server': '', 'tech': '', 'length': 0, 'cdn': False})
+    return {'data': data, 'source': 'plain'}
 
+def api_urls(wf):
+    d = Path(wf)
+    all_urls = lines(d/'urls'/'final-urls.txt')
+    params   = set(lines(d/'urls'/'final-params.txt'))
+    js_urls  = set(lines(d/'js'/'final-js.txt'))
+    data = []
+    for u in all_urls:
+        kind = 'js' if u in js_urls else ('param' if u in params else 'page')
+        ext = Path(urlparse(u).path).suffix.lower()
+        data.append({'url': u, 'type': kind, 'ext': ext,
+                     'has_params': '?' in u, 'length': 0})
+    return {'data': data}
+
+def api_vulnerabilities(wf):
+    d = Path(wf)
+    nuclei = parse_nuclei(d/'automation_scanners'/'nuclei-results.txt')
+    cors   = parse_cors(d/'cors'/'final-cors.txt')
+    cors_r = [{'template':'cors','name':r['issue'],'severity':'medium','host':'','url':r['url'],'type':'cors','extracted':''} for r in cors]
+    takeover = [{'template':'subdomain-takeover','name':'Subdomain Takeover','severity':'high','host':l,'url':l,'type':'takeover','extracted':''} for l in lines(d/'subdomains'/'final-takeover.txt')]
+    xss = [{'template':'xss','name':'XSS','severity':'medium','host':'','url':l,'type':'xss','extracted':''} for l in lines(d/'urls'/'vulnerable'/'xss'/'xss-urls.txt') if l]
+    sqli = [{'template':'sqli','name':'SQL Injection','severity':'high','host':'','url':l,'type':'sqli','extracted':''} for l in lines(d/'urls'/'vulnerable'/'sqli'/'ssti-hits.txt') if l]
+    all_vulns = nuclei + cors_r + takeover + xss + sqli
+    order = {'critical':0,'high':1,'medium':2,'low':3,'info':4}
+    all_vulns.sort(key=lambda x: order.get(x['severity'], 5))
+    return {'data': all_vulns}
+
+def api_js(wf):
+    d = Path(wf)
+    secrets   = parse_secrets(d/'js'/'analysis'/'js-secrets-found.txt')
+    endpoints = lines(d/'js'/'analysis'/'js-endpoints.txt') or lines(d/'api'/'all-endpoints.txt')
+    js_files  = lines(d/'js'/'final-js.txt')
+    return {'secrets': secrets, 'endpoints': endpoints, 'files': js_files}
+
+def api_ports(wf):
+    d = Path(wf)
+    data = parse_ports(d/'intel'/'all-open-ports.txt')
+    # Group by host
+    hosts = {}
+    for r in data:
+        h = r['host']
+        if h not in hosts: hosts[h] = []
+        if r['port']: hosts[h].append(r['port'])
+    grouped = [{'host': h, 'ports': sorted(set(p for p in ports if p))} for h, ports in hosts.items()]
+    return {'data': data, 'grouped': grouped}
+
+def api_osint(wf):
+    d = Path(wf); osint = d/'intel'/'osint'
+    emails = parse_emails(osint/'emails-found.txt')
+    spf    = lines(osint/'spf-dmarc.txt')
+    dorks_g = lines(osint/'dorks'/'google-dorks.txt')
+    dorks_gh= lines(osint/'dorks'/'github-dorks.txt')
+    s3     = lines(d/'aws'/'s3scanner-results.txt')
+    gcs    = lines(d/'aws'/'gcs-results.txt')
+    return {'emails': emails, 'spf_dmarc': spf, 'google_dorks': dorks_g,
+            'github_dorks': dorks_gh, 's3': s3, 'gcs': gcs}
+
+def api_screenshots(wf):
+    ss = Path(wf)/'screenshots'
+    if not ss.is_dir(): return {'files': []}
+    files = []
+    for ext in ('*.png','*.jpg','*.jpeg','*.webp'):
+        for f in ss.rglob(ext):
+            files.append({'name': f.name, 'path': str(f.relative_to(Path(wf)))})
+    return {'files': sorted(files, key=lambda x: x['name'])}
+
+def api_files(wf):
+    d = Path(wf)
+    results = []
+    allowed_exts = {'.txt', '.json', '.js', '.xml', '.html', '.log', '.cfg', '.ini', '.yaml', '.yml', '.csv'}
+    for f in d.rglob('*'):
+        if f.is_file() and f.suffix.lower() in allowed_exts:
+            try:
+                rel = str(f.relative_to(d))
+                sz = f.stat().st_size
+                results.append({
+                    'path': rel,
+                    'name': f.name,
+                    'size': sz,
+                    'ext': f.suffix.lower()
+                })
+            except Exception:
+                pass
+    return {'files': sorted(results, key=lambda x: x['path'])}
+
+def api_export(wf):
+    return {
+        'stats': collect_stats(wf),
+        'subdomains': api_subdomains(wf),
+        'urls': api_urls(wf),
+        'vulnerabilities': api_vulnerabilities(wf),
+        'ports': api_ports(wf),
+        'osint': api_osint(wf),
+    }
+
+# ── HTML SPA ──────────────────────────────────────────────────────────────────
+HTML_PATH = UI_DIR / 'index.html'
+
+def get_html():
+    if HTML_PATH.exists():
+        return HTML_PATH.read_bytes()
+    return b'<h1>ui/index.html not found. Run setup.</h1>'
+
+# ── HTTP Handler ──────────────────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
-    workflow_dir = None
-    recon_base   = str(Path.home() / 'Recon')
+    wf_default = None
+    recon_base = str(Path.home()/'Recon')
 
-    def log_message(self, fmt, *args): pass
+    def log_message(self, *_): pass
 
-    def send_json(self, data, code=200):
-        body = json.dumps(data).encode()
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, default=str).encode()
         self.send_response(code)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type','application/json')
         self.send_header('Content-Length', len(body))
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.end_headers()
-        self.wfile.write(body)
+        self.send_header('Access-Control-Allow-Origin','*')
+        self.end_headers(); self.wfile.write(body)
+
+    def send_html(self, body, code=200):
+        self.send_response(code)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length', len(body))
+        self.end_headers(); self.wfile.write(body)
+
+    def serve_file(self, path, ctype='application/octet-stream'):
+        p = Path(path)
+        if not p.is_file(): self.send_response(404); self.end_headers(); return
+        data = p.read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', len(data))
+        self.end_headers(); self.wfile.write(data)
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path   = parsed.path
         qs     = parse_qs(parsed.query)
+        wf     = qs.get('workflow', [self.wf_default or ''])[0]
 
         if path in ('/', '/index.html'):
-            body = HTML.encode()
+            return self.send_html(get_html())
+
+        # Screenshot serving
+        if path.startswith('/screenshots/') and wf:
+            img = Path(wf) / path.lstrip('/')
+            ct = 'image/png' if str(img).endswith('.png') else 'image/jpeg'
+            return self.serve_file(img, ct)
+
+        # API routes
+        if path == '/api/targets':
+            wfs = list_workflows(self.recon_base)
+            targets = [{'path': w, 'name': Path(w).name} for w in wfs]
+            if self.wf_default and self.wf_default not in wfs:
+                targets.insert(0, {'path': self.wf_default, 'name': Path(self.wf_default).name})
+            return self.send_json({'targets': targets})
+
+        if not wf or not Path(wf).is_dir():
+            return self.send_json({'error': 'No valid workflow selected'}, 400)
+
+        routes = {
+            '/api/stats':          lambda: collect_stats(wf),
+            '/api/subdomains':     lambda: api_subdomains(wf),
+            '/api/urls':           lambda: api_urls(wf),
+            '/api/vulnerabilities':lambda: api_vulnerabilities(wf),
+            '/api/js':             lambda: api_js(wf),
+            '/api/ports':          lambda: api_ports(wf),
+            '/api/osint':          lambda: api_osint(wf),
+            '/api/screenshots':    lambda: api_screenshots(wf),
+            '/api/activity':       lambda: {'lines': tail_activity(wf)},
+            '/api/files':          lambda: api_files(wf),
+            '/api/export':         lambda: api_export(wf),
+            '/api/command_log':    lambda: {'logs': lines(Path(wf)/'command_log.txt')},
+        }
+
+        if path == '/api/file/content':
+            file_rel = qs.get('path', [''])[0]
+            if not file_rel:
+                return self.send_json({'error': 'missing path parameter'}, 400)
+            safe_path = (Path(wf) / file_rel).resolve()
+            if not str(safe_path).startswith(str(Path(wf).resolve())):
+                return self.send_json({'error': 'access denied'}, 403)
+            if not safe_path.is_file():
+                return self.send_json({'error': 'file not found'}, 404)
+            try:
+                content = safe_path.read_text(errors='ignore')
+                return self.send_json({'path': file_rel, 'content': content})
+            except Exception as e:
+                return self.send_json({'error': str(e)}, 500)
+
+        if path == '/api/stream':
             self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', len(body))
-            self.end_headers()
-            self.wfile.write(body)
-
-        elif path == '/api/targets':
-            workflows = list_workflows(self.recon_base)
-            targets = [{'path': w, 'name': Path(w).name} for w in workflows]
-            if Handler.workflow_dir and Handler.workflow_dir not in workflows:
-                targets.insert(0, {'path': Handler.workflow_dir,
-                                   'name': Path(Handler.workflow_dir).name + ' (cli)'})
-            self.send_json({'targets': targets})
-
-        elif path == '/api/stats':
-            wf = qs.get('workflow', [Handler.workflow_dir or ''])[0]
-            if not wf or not Path(wf).is_dir():
-                self.send_json({'error': 'invalid workflow'}, 400); return
-            self.send_json(collect_stats(wf))
-
-        elif path == '/api/log':
-            wf = qs.get('workflow', [Handler.workflow_dir or ''])[0]
-            if not wf or not Path(wf).is_dir():
-                self.send_json({'error': 'invalid workflow'}, 400); return
-            self.send_json({'lines': tail_log(wf)})
-
-        elif path == '/api/stream':
-            wf = qs.get('workflow', [Handler.workflow_dir or ''])[0]
-            if not wf or not Path(wf).is_dir():
-                self.send_response(400); self.end_headers(); return
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Cache-Control', 'no-cache')
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Content-Type','text/event-stream')
+            self.send_header('Cache-Control','no-cache')
+            self.send_header('Access-Control-Allow-Origin','*')
             self.end_headers()
             try:
                 while True:
-                    self._sse({'type': 'stats', 'stats': collect_stats(wf)})
-                    self._sse({'type': 'log',   'lines': tail_log(wf, 60)})
-                    time.sleep(5)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-        else:
-            self.send_response(404); self.end_headers()
+                    stats = collect_stats(wf)
+                    act   = tail_activity(wf, 40)
+                    msg = json.dumps({'stats': stats, 'activity': act}, default=str)
+                    self.wfile.write(f'data: {msg}\n\n'.encode())
+                    self.wfile.flush()
+                    time.sleep(6)
+            except (BrokenPipeError, ConnectionResetError): pass
+            return
 
-    def _sse(self, data):
-        msg = f'data: {json.dumps(data)}\n\n'.encode()
-        self.wfile.write(msg)
-        self.wfile.flush()
+        if path in routes:
+            return self.send_json(routes[path]())
 
+        if path == '/api/tasks':
+            return self.send_json({'tasks': ACTIVE_SCANS})
+            
+        self.send_response(404); self.end_headers()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        
+        if path == '/api/scan':
+            content_length = int(self.headers.get('Content-Length', 0))
+            if content_length == 0:
+                return self.send_json({'error': 'Empty payload'}, 400)
+            body = json.loads(self.rfile.read(content_length))
+            
+            target = body.get('target')
+            if not target:
+                return self.send_json({'error': 'Missing target'}, 400)
+                
+            scan_id = str(uuid.uuid4())[:8]
+            task = {
+                'id': scan_id,
+                'target': target,
+                'company': body.get('company', ''),
+                'flags': body.get('flags', '--full-enum'),
+                'status': 'queued',
+                'timestamp': time.time()
+            }
+            SCAN_QUEUE.append(task)
+            ACTIVE_SCANS[scan_id] = task
+            
+            return self.send_json({'status': 'queued', 'scan_id': scan_id})
+            
+        return self.send_json({'error': 'Method not allowed'}, 405)
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
 
 def run(host='0.0.0.0', port=7777, workflow=None, recon_base=None):
-    if workflow:
-        Handler.workflow_dir = str(Path(workflow).expanduser().resolve())
-    if recon_base:
-        Handler.recon_base = str(Path(recon_base).expanduser().resolve())
-    server = HTTPServer((host, port), Handler)
-    print(f'\n  🦅 Eagle Eye Dashboard  (ui/server.py)')
-    print(f'  ─────────────────────────────────────────')
-    print(f'  URL     : http://localhost:{port}')
-    print(f'  Recon   : {Handler.recon_base}')
-    if workflow:
-        print(f'  Target  : {Handler.workflow_dir}')
-    print(f'  ─────────────────────────────────────────')
-    print(f'  Press Ctrl+C to stop\n')
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print('\n[*] Dashboard stopped.')
+    if workflow: Handler.wf_default = str(Path(workflow).expanduser().resolve())
+    if recon_base: Handler.recon_base = str(Path(recon_base).expanduser().resolve())
+    srv = ThreadingHTTPServer((host, port), Handler)
+    print(f'\n  🦅  Eagle Eye Dashboard  →  http://localhost:{port}')
+    print(f'  Recon dir : {Handler.recon_base}')
+    if workflow: print(f'  Target    : {Handler.wf_default}')
+    print('  Ctrl+C to stop\n')
+    try: srv.serve_forever()
+    except KeyboardInterrupt: print('\n[*] Stopped.')
 
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(description='Eagle Eye Live Dashboard')
-    ap.add_argument('--workflow', '-w', default='', help='Path to workflow dir to preload')
-    ap.add_argument('--port',    '-p', type=int, default=7777)
-    ap.add_argument('--host',         default='0.0.0.0')
-    ap.add_argument('--recon-base',   default=str(Path.home() / 'Recon'))
-    args = ap.parse_args()
-    run(host=args.host, port=args.port,
-        workflow=args.workflow or None,
-        recon_base=args.recon_base)
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--workflow','-w', default='')
+    ap.add_argument('--port','-p', type=int, default=7777)
+    ap.add_argument('--host', default='0.0.0.0')
+    ap.add_argument('--recon-base', default=str(Path.home()/'Recon'))
+    a = ap.parse_args()
+    run(a.host, a.port, a.workflow or None, a.recon_base)

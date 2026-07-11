@@ -96,7 +96,7 @@ ICONS = {
 
     "info": '''<svg viewBox="0 0 22 22" fill="none"><rect x="5" y="3.5" width="12" height="15" rx="1.3" stroke="currentColor" stroke-width="1.5"/><path d="M8 8h6M8 11.3h6M8 14.6h3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>''',
 
-    "logo": '''<svg viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="8.4" stroke="currentColor" stroke-width="1.3" opacity="0.55"/><circle cx="11" cy="11" r="5.3" stroke="currentColor" stroke-width="1.3" opacity="0.8"/><circle cx="11" cy="11" r="2.1" fill="currentColor"/></svg>''',
+    "logo": '''<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12A10 10 0 0 0 12 2a10 10 0 0 0-10 10"></path><path style="animation: pulse-eye 2.5s infinite;" d="M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0"></path></svg>''',
 
     "search": '''<svg viewBox="0 0 22 22" fill="none"><circle cx="9.5" cy="9.5" r="6" stroke="currentColor" stroke-width="1.6"/><path d="M14 14 18.5 18.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>''',
 
@@ -811,33 +811,33 @@ def section_js_enhanced(data):
 # ──────────────────────────────────────────────────────────────────────────
 
 CSS = '''
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
 
 :root {
-  --bg:        #0A0E16;
-  --bg-raised: #10141F;
-  --surface:   #151B29;
-  --surface-2: #1A2233;
-  --border:    #232C40;
-  --border-soft: #1C2434;
+  --bg:        #282a36;
+  --bg-raised: #21222c;
+  --surface:   #44475a;
+  --surface-2: #6272a4;
+  --border:    #6272a4;
+  --border-soft: rgba(98,114,164,0.4);
 
-  --text:      #E7EAF2;
-  --text-dim:  #8993AA;
-  --text-faint:#586178;
+  --text:      #f8f8f2;
+  --text-dim:  #8b9bb4;
+  --text-faint:#6272a4;
 
-  --gold:      #E8A33D;
-  --gold-dim:  rgba(232,163,61,0.14);
-  --gold-line: rgba(232,163,61,0.35);
+  --gold:      #8be9fd;
+  --gold-dim:  rgba(139,233,253,0.14);
+  --gold-line: rgba(139,233,253,0.35);
 
-  --crit: #E5484D; --crit-bg: rgba(229,72,77,0.12);
-  --high: #F0883E; --high-bg: rgba(240,136,62,0.12);
-  --med:  #E8C547; --med-bg:  rgba(232,197,71,0.12);
-  --low:  #5FB88A; --low-bg:  rgba(95,184,138,0.12);
-  --info: #6E97D6; --info-bg: rgba(110,151,214,0.12);
-  --unk:  #707A91; --unk-bg:  rgba(112,122,145,0.12);
+  --crit: #ff5555; --crit-bg: rgba(255,85,85,0.15);
+  --high: #ffb86c; --high-bg: rgba(255,184,108,0.15);
+  --med:  #f1fa8c; --med-bg:  rgba(241,250,140,0.15);
+  --low:  #50fa7b; --low-bg:  rgba(80,250,123,0.15);
+  --info: #ff79c6; --info-bg: rgba(255,121,198,0.15);
+  --unk:  #bd93f9; --unk-bg:  rgba(189,147,249,0.15);
 
-  --sans: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --r-sm: 6px; --r-md: 10px; --r-lg: 14px;
 }
@@ -1291,6 +1291,7 @@ def render_html(domain, output_dir, data, stats, generated_at, embed_screenshots
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Eagle Eye — {esc(domain)}</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238be9fd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12A10 10 0 0 0 12 2a10 10 0 0 0-10 10'/%3E%3Cpath d='M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0' fill='%23ff5555' stroke='%23ff5555'/%3E%3C/svg%3E">
 <style>{CSS}</style>
 </head>
 <body>
