@@ -54,10 +54,16 @@ AWS_WL="${HOME_DIR}/Recon/wordlists/aws-s3-buckets.txt"
 ALTDNS="${RECON_DIR}/altdns"
 DVCS_RIPPER="${RECON_DIR}/dvcs-ripper"
 
+# Subdomain wordlists: prefer SecLists if installed, fall back to altdns words.txt
 WL_SUBS="${SECLISTS}/Discovery/DNS/subdomains-top1million-110000.txt"
+[[ ! -f "$WL_SUBS" ]] && WL_SUBS="${HOME_DIR}/Recon/altdns/words.txt"
 WL_SUBS_5K="${SECLISTS}/Discovery/DNS/subdomains-top1million-5000.txt"
+[[ ! -f "$WL_SUBS_5K" ]] && WL_SUBS_5K="${HOME_DIR}/Recon/altdns/words.txt"
+# Directory wordlist: prefer SecLists raft-medium, fall back to dirsearch built-in
 WL_DIR_MED="${SECLISTS}/Discovery/Web-Content/raft-medium-directories.txt"
+[[ ! -f "$WL_DIR_MED" ]] && WL_DIR_MED="${HOME_DIR}/Recon/dirsearch/db/dicc.txt"
 WL_PASSWD="${SECLISTS}/Passwords/Common-Credentials/10-million-password-list-top-1000.txt"
+[[ ! -f "$WL_PASSWD" ]] && WL_PASSWD="${HOME_DIR}/Recon/dirsearch/db/categories/common.txt"
 GITHUB_WL="${RECON_DIR}/gitGraber/wordlists/keywords.txt"
 
 # ── Workflow output base ─────────────────────────────────────
@@ -1223,13 +1229,36 @@ module_known() {
 module_spider() {
   section "Web Spidering (hakrawler)"
   need_tool hakrawler || return
-  local targets=("$DOMAIN")
-  $ALL_SUBS && [[ -s "$FINAL_SUBS" ]] && mapfile -t targets < "$FINAL_SUBS"
-  for target in "${targets[@]}"; do
-    [[ -z "$target" ]] && continue
-    echo "https://${target}" | hakrawler -depth 3 -subs \
-      -t "${THREADS}" 2>/dev/null | strip_ansi | anew "$FINAL_URLS" || true
+
+  # Build target list from live-hosts.txt (already HTTP-probed) so we only
+  # crawl targets that actually responded. Fall back to final-subs or root domain.
+  local targets=()
+  if [[ -s "${SUB_PATH}/live-hosts.txt" ]]; then
+    while IFS= read -r line; do
+      local url; url=$(echo "$line" | awk '{print $1}')
+      [[ -n "$url" ]] && targets+=("$url")
+    done < "${SUB_PATH}/live-hosts.txt"
+  elif $ALL_SUBS && [[ -s "$FINAL_SUBS" ]]; then
+    while IFS= read -r sub; do
+      [[ -n "$sub" ]] && targets+=("https://${sub}")
+    done < "$FINAL_SUBS"
+  else
+    targets=("https://${DOMAIN}")
+  fi
+
+  info "Crawling ${#targets[@]} live target(s) with hakrawler..."
+  for url in "${targets[@]}"; do
+    [[ -z "$url" ]] && continue
+    # Pass a real browser User-Agent so WAF/CDN bot-filters are bypassed.
+    # -insecure skips TLS errors on internal/staging hosts.
+    echo "$url" | hakrawler -d 2 -subs -insecure \
+      -h "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36" \
+      -t "${THREADS}" 2>/dev/null \
+      | strip_ansi | grep -Ev '^[[:space:]]*$' | anew "$FINAL_URLS" || true
   done
+
+  # Harvest JS URLs discovered during crawl
+  grep -iE '\.js(\?|$)' "$FINAL_URLS" 2>/dev/null | sort -u | anew "$FINAL_JS" || true
 
   # Extract API endpoints from discovered URLs
   if [[ -s "$FINAL_URLS" ]]; then
@@ -1268,40 +1297,116 @@ module_params() {
 }
 
 module_dir() {
-  section "Directory Fuzzing (dirsearch + feroxbuster + ffuf)"
-  local targets=("$DOMAIN")
-  $ALL_SUBS && [[ -s "$FINAL_SUBS" ]] && mapfile -t targets < "$FINAL_SUBS"
+  section "Directory Fuzzing (feroxbuster)"
+  need_tool feroxbuster || { warn "feroxbuster not found — skipping directory brute-force."; return; }
 
-  if [[ ! -f "$WL_FUZZ" ]]; then
-    warn "Wordlist not found: ${WL_FUZZ} — skipping directory brute-force."
+  # ── Interactive wordlist selection ────────────────────────────────────────
+  local ACTIVE_WL="$WL_FUZZ"
+
+  # Only prompt when we're attached to a real terminal (not piped/CI).
+  if [[ -t 0 ]]; then
+    echo ""
+    echo -e "${BOLD}${CYAN}╔══════════════════════════════════════════════════╗${NC}"
+    echo -e "${BOLD}${CYAN}║  Directory Wordlist Selection                    ║${NC}"
+    echo -e "${BOLD}${CYAN}╚══════════════════════════════════════════════════╝${NC}"
+    echo -e "${CYAN}[*]${NC} Default wordlist: ${BOLD}${ACTIVE_WL}${NC}"
+    echo ""
+    echo -e "  ${BOLD}[1]${NC} Use default wordlist (recommended)"
+    echo -e "  ${BOLD}[2]${NC} Enter a custom wordlist path"
+    echo ""
+    local CHOICE
+    while true; do
+      printf "%b" "${YELLOW}[?]${NC} Your choice [1/2]: "
+      read -r CHOICE < /dev/tty
+      case "$CHOICE" in
+        1)
+          info "Using default wordlist: ${ACTIVE_WL}"
+          break
+          ;;
+        2)
+          printf "%b" "${YELLOW}[?]${NC} Enter full path to custom wordlist: "
+          read -r CUSTOM_WL < /dev/tty
+          if [[ -z "$CUSTOM_WL" ]]; then
+            warn "No path entered — falling back to default wordlist."
+          elif [[ ! -f "$CUSTOM_WL" ]]; then
+            warn "File not found: '${CUSTOM_WL}' — falling back to default wordlist."
+          else
+            ACTIVE_WL="$CUSTOM_WL"
+            info "Using custom wordlist: ${ACTIVE_WL}"
+          fi
+          break
+          ;;
+        *)
+          warn "Invalid choice '${CHOICE}'. Please enter 1 or 2."
+          ;;
+      esac
+    done
+    echo ""
+  fi
+
+  if [[ ! -f "$ACTIVE_WL" ]]; then
+    warn "Wordlist not found: ${ACTIVE_WL} — skipping directory brute-force."
     return
   fi
 
-  mkdir -p "${DIRECTORY_PATH}/dirsearch" "${DIRECTORY_PATH}/feroxbuster"
+  # ── Build target list ─────────────────────────────────────────────────────
+  local targets=("$DOMAIN")
+  $ALL_SUBS && [[ -s "$FINAL_SUBS" ]] && mapfile -t targets < "$FINAL_SUBS"
 
+  mkdir -p "${DIRECTORY_PATH}/feroxbuster"
+
+  # ── Run feroxbuster per target ────────────────────────────────────────────
   for target in "${targets[@]}"; do
     [[ -z "$target" ]] && continue
-    [[ -f "${DIRECTORY_PATH}/dirsearch/${target}.txt" ]] && { skip "${target} (dir)"; continue; }
-    if [[ -f "$DIRSEARCH" ]]; then
-      run "python3 '${DIRSEARCH}' -u 'https://${target}' -w '${WL_FUZZ}' \
-        -t ${THREADS} -e php,asp,aspx,jsp,html,txt,xml,bak,zip \
-        --plain-text-report '${DIRECTORY_PATH}/dirsearch/${target}.txt' -q 2>/dev/null" || true
+
+    local OUT_JSON="${DIRECTORY_PATH}/feroxbuster/${target}.json"
+    local ERR_LOG="${DIRECTORY_PATH}/feroxbuster/${target}.err"
+
+    if [[ -s "$OUT_JSON" ]]; then
+      skip "${target} (feroxbuster)"
+      # Still harvest any previously found URLs into FINAL_DIRS
+      jq -r 'select(.type=="response") | "\(.status) \(.url)"' "$OUT_JSON" 2>/dev/null \
+        | anew "$FINAL_DIRS" || true
+      continue
     fi
-    if need_tool feroxbuster; then
-      run "feroxbuster -u 'https://${target}' -w '${WL_FUZZ}' \
-        -t ${THREADS} -s 200,204,301,302,307,401,403,405 --json \
-        -o '${DIRECTORY_PATH}/feroxbuster/${target}.json' 2>/dev/null" || true
+
+    info "feroxbuster → https://${target}  (wordlist: ${ACTIVE_WL})"
+    # Notes on flags:
+    #   --insecure   : ignore TLS cert errors (self-signed / staging hosts)
+    #   --timeout 10 : per-request timeout in seconds
+    #   --no-state   : don't write a resume-state file alongside the JSON
+    #   --json / -o  : write NDJSON results to the output file
+    #   stderr → ERR_LOG so errors are visible after the run instead of /dev/null
+    feroxbuster \
+      -u "https://${target}" \
+      -w "$ACTIVE_WL" \
+      -t "${THREADS}" \
+      -s 200,204,301,302,307,401,403,405 \
+      --insecure \
+      --timeout 10 \
+      --no-state \
+      --json \
+      -o "$OUT_JSON" \
+      2>"$ERR_LOG" || true
+
+    # Show any feroxbuster errors so silent failures are obvious
+    if [[ -s "$ERR_LOG" ]]; then
+      warn "feroxbuster stderr for ${target}:"
+      cat "$ERR_LOG" >&2
     fi
-    if need_tool ffuf; then
-      run "ffuf -u 'https://${target}/FUZZ' -w '${WL_FUZZ}' \
-        -t ${THREADS} -mc 200,201,204,301,302,307,401,403 \
-        -o '${DIRECTORY_PATH}/ffuf-${target}.json' -of json -s 2>/dev/null" || true
+
+    # Extract discovered URLs (status + URL) into final-directories.txt
+    if [[ -f "$OUT_JSON" ]] && [[ -s "$OUT_JSON" ]]; then
+      jq -r 'select(.type=="response") | "\(.status) \(.url)"' "$OUT_JSON" 2>/dev/null \
+        | anew "$FINAL_DIRS" || true
+    else
+      warn "No output JSON produced for ${target} — check ${ERR_LOG} for details."
     fi
-    [[ -f "${DIRECTORY_PATH}/dirsearch/${target}.txt" ]] && \
-      grep -E '[0-9]{3}' "${DIRECTORY_PATH}/dirsearch/${target}.txt" 2>/dev/null \
-      | anew "$FINAL_DIRS" || true
   done
-  success "Dir fuzzing done → ${FINAL_DIRS}"
+
+  local dir_count
+  dir_count=$(wc -l < "$FINAL_DIRS" 2>/dev/null | tr -d ' ')
+  success "Dir fuzzing done — ${dir_count:-0} paths found → ${FINAL_DIRS}"
 }
 
 module_aws() {
@@ -1584,9 +1689,18 @@ module_apidocs() {
       local url="https://${target}/${path}"
       local code
       code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 -k "$url" 2>/dev/null) || continue
-      # 200/401/403 all indicate the path exists (auth-gated specs still confirm a contract is there)
-      if [[ "$code" =~ ^(200|401|403)$ ]]; then
+      # 200/401 confirm the endpoint exists. Accept 403 only when it is path-specific:
+      # probe a random canary path first -- if that also returns 403 the whole site is
+      # WAF-blocked and every 403 is a false positive.
+      if [[ "$code" == "200" || "$code" == "401" ]]; then
         printf '%s [%s]\n' "$url" "$code" | anew "$DOCS_OUT" || true
+      elif [[ "$code" == "403" ]]; then
+        local canary_code
+        canary_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -k \
+          "https://${target}/ee7f3a-does-not-exist-canary" 2>/dev/null) || true
+        if [[ "$canary_code" != "403" ]]; then
+          printf '%s [%s]\n' "$url" "$code" | anew "$DOCS_OUT" || true
+        fi
       fi
     done
   done
