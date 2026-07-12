@@ -213,7 +213,7 @@ def section_subdomains(data):
     for s in data["subdomains"]:
         code = s.get("status") or "—"
         code_cls = status_class(code)
-        live_badge = badge("LIVE", "ok") if s["live"] else badge("UNVERIFIED", "muted")
+        live_badge = badge("LIVE", "ok") if s["live"] else '<span class="reach-unknown">—</span>'
         rows += f'''<tr>
             <td class="mono">{esc(s["host"])}</td>
             <td>{live_badge}</td>
@@ -887,9 +887,15 @@ body {
 .nav-icon svg { width: 100%; height: 100%; }
 .nav-item .count-pill {
   margin-left: auto; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
-  color: var(--text-faint); background: var(--surface-2); padding: 1px 7px; border-radius: 999px;
+  color: var(--text-faint); background: rgba(98,114,164,0.25); padding: 1px 7px; border-radius: 999px;
 }
-.nav-item.active .count-pill { color: var(--gold); background: rgba(232,163,61,0.18); }
+.nav-item.active .count-pill { color: var(--gold); background: rgba(139,233,253,0.15); }
+.nav-item .count-pill-empty {
+  margin-left: auto; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+  color: var(--text-faint); opacity: 0.4; padding: 1px 7px; border-radius: 999px; background: transparent;
+}
+.nav-item.active .count-pill-empty { opacity: 0.6; color: var(--gold); }
+.reach-unknown { color: var(--text-faint); font-family: var(--mono); font-size: 13px; }
 
 .sidebar-foot {
   padding: 14px 22px 18px; border-top: 1px solid var(--border-soft);
@@ -1268,7 +1274,7 @@ def render_html(domain, output_dir, data, stats, generated_at, embed_screenshots
     nav_html = "\n".join(
         f'''<button class="nav-item{" active" if i == 0 else ""}" data-view="{vid}">
               {icon(ic)}<span>{esc(label)}</span>
-              {f'<span class="count-pill">{count}</span>' if count else ''}
+              {f'<span class="count-pill">{count}</span>' if count is not None and count != 0 else (f'<span class="count-pill count-pill-empty">—</span>' if count == 0 else '')}
             </button>'''
         for i, (vid, label, ic, count) in enumerate(nav_items)
     )
