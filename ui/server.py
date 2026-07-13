@@ -116,12 +116,35 @@ def parse_cors(path):
     return results
 
 def parse_secrets(path):
+    """Parse hardcoded-keys.txt with [TYPE] [SOURCE: file:line] match format."""
     results = []
     for l in lines(path):
-        kind = 'Secret'
-        for k in ['api_key','token','password','secret','aws','private','jwt']:
-            if k in l.lower(): kind = k.upper().replace('_',' '); break
-        results.append({'line': l, 'type': kind})
+        # Format: [TYPE] [SOURCE: filepath:linenum] match_content
+        m = re.match(r'\[([A-Z0-9_-]+)\]\s*\[SOURCE:\s*([^\]]+)\]\s*(.*)', l)
+        if m:
+            results.append({
+                'type':    m.group(1),
+                'source':  m.group(2).strip(),
+                'match':   m.group(3).strip(),
+                'line':    l,
+            })
+        else:
+            # Legacy fallback
+            kind = 'SECRET'
+            for k in ['api_key','token','password','secret','aws','private','jwt']:
+                if k in l.lower(): kind = k.upper().replace('_',' '); break
+            results.append({'type': kind, 'source': '', 'match': l, 'line': l})
+    return results
+
+def parse_exposed_files(path):
+    """Parse exposed-files.txt: [EXPOSED:200] [SOURCE: host] url"""
+    results = []
+    for l in lines(path):
+        m = re.match(r'\[([A-Z0-9_:-]+)\]\s*\[SOURCE:\s*([^\]]+)\]\s*(.*)', l)
+        if m:
+            results.append({'type': m.group(1), 'source': m.group(2).strip(), 'url': m.group(3).strip()})
+        else:
+            results.append({'type': 'EXPOSED', 'source': '', 'url': l})
     return results
 
 def parse_emails(path):
@@ -151,7 +174,9 @@ def collect_stats(wf):
         'n_medium':   nsev('medium'),   'n_low':  nsev('low'),
         'takeover':   count(sub/'final-takeover.txt'),
         'cors':       count(cors/'final-cors.txt'),
-        'secrets':    count(js/'analysis'/'js-secrets-found.txt'),
+        'secrets':    count(js/'analysis'/'js-secrets-found.txt') +
+                      count(d/'secrets'/'hardcoded-keys.txt') +
+                      count(d/'secrets'/'exposed-files.txt'),
         'screenshots':shots,
         'cves':       count(intel/'shodan'/'cves.txt'),
         'emails':     count(intel/'osint'/'emails-found.txt'),
@@ -278,6 +303,23 @@ def api_js(wf):
     endpoints = lines(d/'js'/'analysis'/'js-endpoints.txt') or lines(d/'api'/'all-endpoints.txt')
     js_files  = lines(d/'js'/'final-js.txt')
     return {'secrets': secrets, 'endpoints': endpoints, 'files': js_files}
+
+def api_secrets(wf):
+    """Rich secrets endpoint reading all files from the secrets/ module."""
+    d = Path(wf) / 'secrets'
+    keys      = parse_secrets(d/'hardcoded-keys.txt')        if (d/'hardcoded-keys.txt').is_file()  else []
+    exposed   = parse_exposed_files(d/'exposed-files.txt')   if (d/'exposed-files.txt').is_file()   else []
+    oauth     = [{'type':'OAUTH','source':'','match':l,'line':l} for l in lines(d/'oauth-leaks.txt')]
+    internal  = [{'type':'INTERNAL-IP','source':'','match':l,'line':l} for l in lines(d/'internal-ips.txt')]
+    meta      = [{'type':'METADATA-REF','source':'','match':l,'line':l} for l in lines(d/'metadata-references.txt')]
+    sourcemaps= [{'type':'SOURCEMAP','source':'','match':l,'line':l} for l in lines(d/'sourcemaps'/'source-paths.txt')] if (d/'sourcemaps'/'source-paths.txt').is_file() else []
+    summary   = (d/'SUMMARY.txt').read_text(errors='ignore') if (d/'SUMMARY.txt').is_file() else ''
+    return {
+        'keys': keys, 'exposed': exposed, 'oauth': oauth,
+        'internal': internal, 'meta': meta, 'sourcemaps': sourcemaps,
+        'summary': summary,
+        'total': len(keys) + len(exposed) + len(oauth) + len(internal) + len(meta)
+    }
 
 def api_ports(wf):
     d = Path(wf)
@@ -410,6 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             '/api/urls':           lambda: api_urls(wf),
             '/api/vulnerabilities':lambda: api_vulnerabilities(wf),
             '/api/js':             lambda: api_js(wf),
+            '/api/secrets':        lambda: api_secrets(wf),
             '/api/ports':          lambda: api_ports(wf),
             '/api/osint':          lambda: api_osint(wf),
             '/api/screenshots':    lambda: api_screenshots(wf),

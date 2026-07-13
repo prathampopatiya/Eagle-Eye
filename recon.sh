@@ -37,7 +37,7 @@ section() {
 skip() { echo -e "${YELLOW}[~]${NC} Already scanned — skipping: $*"; }
 
 HOME_DIR="${HOME}"
-RECON_DIR="${HOME_DIR}/Recon/tools"
+RECON_DIR="${HOME_DIR}/Recon"
 SECLISTS="${HOME_DIR}/Recon/wordlists/SecLists"
 
 CORSSCANNER="${RECON_DIR}/CORScanner/cors_scan.py"
@@ -50,7 +50,15 @@ NUCLEI_TPL="${RECON_DIR}/nuclei-templates"
 GITGRABER="${RECON_DIR}/gitGraber/gitGraber.py"
 GITHOUND="${RECON_DIR}/git-hound"
 SUBJACK_FP="${RECON_DIR}/subjack/fingerprints.json"
-AWS_WL="${HOME_DIR}/Recon/wordlists/aws-s3-buckets.txt"
+AWS_WL_DIR="${HOME_DIR}/Recon/aws-s3-bucket-wordlist"
+# Prefer the larger named list; fall back to list.txt
+if [[ -f "${AWS_WL_DIR}/common-s3-bucket-names-list.txt" ]]; then
+  AWS_WL="${AWS_WL_DIR}/common-s3-bucket-names-list.txt"
+elif [[ -f "${AWS_WL_DIR}/list.txt" ]]; then
+  AWS_WL="${AWS_WL_DIR}/list.txt"
+else
+  AWS_WL="${AWS_WL_DIR}"  # will be caught at runtime and a generated list used
+fi
 ALTDNS="${RECON_DIR}/altdns"
 DVCS_RIPPER="${RECON_DIR}/dvcs-ripper"
 
@@ -114,6 +122,7 @@ DO_WEBCACHE=false     # Web cache poisoning
 DO_FUZZ=false         # Directory + param fuzzing with ffuf
 DO_KATANA=false       # Katana crawler
 DO_SUBJS=false        # subjs — JS-based subdomain extraction
+DO_SECRETS=false      # Deep secret/exposure scan (source maps, env files, config leaks, hardcoded keys)
 
 # ── Proxy & header runtime vars ───────────────────────────────────
 # These can also be set in eagle-eye.cfg
@@ -206,7 +215,7 @@ ${BOLD}EXPLOITS:${NC}
   --jwt             JWT discovery and claim/header inspection from URLs/JS
   --realtime        WebSocket and SSE endpoint discovery
   --tls             TLS/certificate/security scan (testssl/sslscan/openssl)
-  --changeme        Default credential scanner
+  --secrets         Default credential scanner
   --wpscan          WordPress scanner
   --joom            Joomla scanner
   --apache          Apache Struts CVE-2017-5638
@@ -293,6 +302,7 @@ while [[ $# -gt 0 ]]; do
     --params)          DO_PARAMS=true;    shift ;;
     --katana)          DO_KATANA=true;    shift ;;
     --subjs)           DO_SUBJS=true;     shift ;;
+    --secrets)         DO_SECRETS=true;   shift ;;
     # ── Content discovery ────────────────────────────────────────
     --dir)             DO_DIR=true;       shift ;;
     --fuzz)            DO_FUZZ=true;      shift ;;
@@ -1461,46 +1471,92 @@ module_dir() {
 
 module_aws() {
   section "AWS S3 Bucket Enumeration"
+
+  # ── Build / validate the wordlist ─────────────────────────────────────────
+  # WL_AWS may point to a file that doesn't exist yet.
+  # Always append company-derived guesses so we have at minimum a useful list.
+  local aws_wl="${AWS_PATH}/aws-targets.txt"
+  {
+    # Seed from the configured wordlist if it actually exists
+    [[ -f "$WL_AWS" ]] && cat "$WL_AWS"
+    # Always include company-name derived bucket guesses
+    local co="${COMPANY_SAFE,,}"
+    local rd="${ROOT_DOMAIN%%.*}"
+    for prefix in "$co" "$rd" "${co}-dev" "${co}-prod" "${co}-staging" \
+                  "${co}-backup" "${co}-assets" "${co}-static" "${co}-data" \
+                  "${co}-cdn" "${co}-uploads" "${co}-media" "${co}-logs" \
+                  "${rd}-dev" "${rd}-prod" "${rd}-staging" "${rd}-backup"; do
+      echo "$prefix"
+    done
+  } | sort -u > "$aws_wl"
+
   if [[ -f "${RECON_DIR}/bucket_finder/bucket_finder.rb" ]]; then
+    # Valid regions: us (Standard), ie (Ireland), nc (N. California), si (Singapore), to (Tokyo)
     run "ruby '${RECON_DIR}/bucket_finder/bucket_finder.rb' \
-      '${WL_AWS}' --region us --region eu 2>/dev/null \
+      '$aws_wl' --region us --region ie 2>/dev/null \
       | tee '${AWS_PATH}/bucket-finder.txt'" || true
   fi
-  {
-    echo "${ROOT_DOMAIN%%.*}"; echo "${COMPANY_SAFE,,}"
-    echo "${COMPANY_SAFE,,}-dev"; echo "${COMPANY_SAFE,,}-prod"
-    echo "${COMPANY_SAFE,,}-staging"; echo "${COMPANY_SAFE,,}-backup"
-  } > "${AWS_PATH}/org-guesses.txt"
+  # Keep org-guesses as a plain reference list (independent of bucket_finder)
+  cp "$aws_wl" "${AWS_PATH}/org-guesses.txt" 2>/dev/null || true
   success "AWS enum done → ${AWS_PATH}/"
 }
 
 module_github() {
   section "GitHub Secret Search (gitGraber + git-hound)"
 
-  # Configure git-hound with token if provided
-  if [[ -n "$GITHUB_TOKEN" ]]; then
-    local GITHOUND_CFG="${GITHOUND}/config.yml"
-    if [[ -f "$GITHOUND_CFG" ]]; then
-      # Write token into config temporarily (file is local, not committed)
-      sed -i "s/github_api_token:.*/github_api_token: \"${GITHUB_TOKEN}\"/" \
-        "$GITHOUND_CFG" 2>/dev/null || true
+  # ── gitGraber ────────────────────────────────────────────────────────────
+  # gitGraber has NO -g/--github-token CLI flag. Authentication is done via
+  # the GITHUB_TOKENS list in its config.py. We patch the list in-place,
+  # run the scan, then restore the original to avoid leaking tokens in the file.
+  if [[ -f "$GITGRABER" ]] && [[ -n "$GITHUB_TOKEN" ]]; then
+    local GRABER_CFG; GRABER_CFG="$(dirname "$GITGRABER")/config.py"
+    local GRABER_CFG_BAK="${GRABER_CFG}.bak"
+    if [[ -f "$GRABER_CFG" ]]; then
+      cp "$GRABER_CFG" "$GRABER_CFG_BAK" 2>/dev/null || true
+      # Inject token as the sole entry in GITHUB_TOKENS
+      sed -i "s|GITHUB_TOKENS = \[.*\]|GITHUB_TOKENS = ['${GITHUB_TOKEN}']|" \
+        "$GRABER_CFG" 2>/dev/null || true
     fi
-    # Export for gitGraber
-    export GITHUB_TOKEN
-  fi
-
-  if [[ -f "$GITGRABER" ]]; then
-    local GRABER_ARGS=""
-    [[ -n "$GITHUB_TOKEN" ]] && GRABER_ARGS="-g '${GITHUB_TOKEN}'"
     run "python3 '${GITGRABER}' -t ${THREADS} -k '${WL_GITHUB}' \
-      -q '\"${ROOT_DOMAIN}\"' -s -m ${GRABER_ARGS} 2>/dev/null \
+      -q '${ROOT_DOMAIN}' 2>/dev/null \
+      | anew '${GITHUB_PATH}/secrets/gitgraber.txt'" || true
+    # Restore original config
+    [[ -f "$GRABER_CFG_BAK" ]] && mv "$GRABER_CFG_BAK" "$GRABER_CFG" 2>/dev/null || true
+  elif [[ -f "$GITGRABER" ]]; then
+    run "python3 '${GITGRABER}' -t ${THREADS} -k '${WL_GITHUB}' \
+      -q '${ROOT_DOMAIN}' 2>/dev/null \
       | anew '${GITHUB_PATH}/secrets/gitgraber.txt'" || true
   fi
 
+  # ── git-hound ─────────────────────────────────────────────────────────────
   local GITHOUND_BIN="${GITHOUND}/git-hound"
   if [[ -f "$GITHOUND_BIN" ]]; then
+    local GITHOUND_CFG="${GITHOUND}/config.yml"
+    local GITHOUND_EXAMPLE="${GITHOUND}/config.example.yml"
+
+    # Auto-create config.yml from the bundled example template if absent
+    if [[ ! -f "$GITHOUND_CFG" ]] && [[ -f "$GITHOUND_EXAMPLE" ]]; then
+      cp "$GITHOUND_EXAMPLE" "$GITHOUND_CFG" 2>/dev/null || true
+    fi
+
+    # Inject GitHub token into the config (correct key: github_access_token)
+    if [[ -n "$GITHUB_TOKEN" ]] && [[ -f "$GITHOUND_CFG" ]]; then
+      sed -i "s|github_access_token:.*|github_access_token: \"${GITHUB_TOKEN}\"|" \
+        "$GITHOUND_CFG" 2>/dev/null || true
+    fi
+
+    # Also export as env var fallback
+    export GITHOUND_GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+
+    # IMPORTANT: pass --rules as an absolute path.
+    # git-hound defaults to 'rules/' (relative to CWD), which breaks when the
+    # script is not run from inside the git-hound install directory.
+    local githound_cfg_arg=""
+    [[ -f "$GITHOUND_CFG" ]] && githound_cfg_arg="--config-file '${GITHOUND_CFG}'"
+
     run "cat '${FINAL_SUBS}' \
-      | '${GITHOUND_BIN}' --config-file '${GITHOUND}/config.yml' \
+      | '${GITHOUND_BIN}' ${githound_cfg_arg} \
+        --rules '${GITHOUND}/rules/' \
         --dig-files --dig-commits 2>/dev/null \
       | tee '${GITHUB_PATH}/secrets/githound.txt'" || true
   fi
@@ -2771,6 +2827,313 @@ module_fuzz_full() {
   success "ffuf fuzzing done → ${out}/"
 }
 
+module_secrets() {
+  section "Deep Secrets & Exposure Scanner"
+  need_tool curl || return
+
+  local SECRETS_PATH="${WORKFLOW}/secrets"
+  local MAPS_PATH="${SECRETS_PATH}/sourcemaps"
+  local ENV_PATH="${SECRETS_PATH}/env-files"
+  local KEYS_OUT="${SECRETS_PATH}/hardcoded-keys.txt"
+  local EXPOSURE_OUT="${SECRETS_PATH}/exposed-files.txt"
+  local SUMMARY_OUT="${SECRETS_PATH}/SUMMARY.txt"
+  mkdir -p "$SECRETS_PATH" "$MAPS_PATH" "$ENV_PATH"
+
+  # Disable errexit for this module — grep returns 1 when no match found
+  set +e
+
+  local targets=("$DOMAIN")
+  if $ALL_SUBS && [[ -s "${FINAL_SUBS:-}" ]]; then
+    mapfile -t targets < "$FINAL_SUBS"
+  fi
+
+  # ── 1. Source map extraction (.js.map) ──────────────────────────────────
+  # Source maps expose original pre-minification source: comments, internal
+  # paths, dev code, and sometimes hardcoded secrets that never get stripped.
+  info "Scanning for JavaScript source maps (.js.map)..."
+  local map_count=0
+  while IFS= read -r jsurl; do
+    [[ -z "$jsurl" ]] && continue
+    local map_url="${jsurl}.map"
+    local safe_name
+    safe_name=$(echo "$map_url" | sed 's|https\?://||;s|[/:?&=]|_|g' | cut -c1-200)
+    local map_file="${MAPS_PATH}/${safe_name}"
+    [[ -f "$map_file" ]] && { map_count=$((map_count+1)); continue; }
+    local code
+    code=$(curl -s -o "$map_file" -w '%{http_code}' --max-time 10 -k "$map_url" 2>/dev/null)
+    if [[ "$code" == "200" ]] && [[ -s "$map_file" ]]; then
+      # Verify it looks like a source map (contains "mappings" or "sources")
+      if grep -q '"sources"\|"mappings"' "$map_file" 2>/dev/null; then
+        printf '[SOURCEMAP] [SOURCE: %s] %s\n' "$jsurl" "$map_url" | anew "$EXPOSURE_OUT" || true
+        # Extract original source file paths from the map
+        python3 -c "
+import json,sys
+try:
+  d=json.load(open('${map_file}'))
+  for s in d.get('sources',[]):
+    print(s)
+except: pass
+" 2>/dev/null | anew "${MAPS_PATH}/source-paths.txt" || true
+        map_count=$((map_count+1))
+      else
+        rm -f "$map_file"
+      fi
+    else
+      rm -f "$map_file" 2>/dev/null
+    fi
+  done < <([[ -s "${FINAL_JS:-}" ]] && cat "$FINAL_JS" || true)
+  info "Source maps found: ${map_count}"
+
+  # ── 2. Exposed config / env / secret files on web paths ─────────────────
+  # These are the most common critical findings in bug bounty reports.
+  info "Probing for exposed config and environment files..."
+  local -a secret_paths=(
+    ".env" ".env.local" ".env.production" ".env.development" ".env.staging"
+    ".env.backup" ".env.example" ".env.sample" ".env.old" ".env.bak"
+    "config.js" "config.json" "config.yml" "config.yaml" "config.php"
+    "configuration.json" "settings.json" "settings.py" "local_settings.py"
+    "app.config.js" "app.config.json" "next.config.js" "nuxt.config.js"
+    "webpack.config.js" "babel.config.js" ".babelrc"
+    "credentials.json" "credentials.yml" "secrets.json" "secrets.yml"
+    "database.yml" "database.json" "db.json" "db_config.json"
+    "firebase.json" ".firebaserc" "google-services.json" "GoogleService-Info.plist"
+    "serverless.yml" "serverless.json" "terraform.tfvars" "terraform.tfstate"
+    ".aws/credentials" ".aws/config" "aws.json"
+    "docker-compose.yml" "docker-compose.yaml" ".dockerenv"
+    "Makefile" "Procfile" "app.yaml" "app.json"
+    "package.json" "package-lock.json" "yarn.lock" "composer.json"
+    ".htpasswd" ".htaccess" "web.config"
+    "wp-config.php" "wp-config.bak" "wp-config.php.bak"
+    "id_rsa" "id_rsa.pub" "id_ed25519" ".ssh/id_rsa" ".ssh/known_hosts"
+    "server.key" "server.pem" "private.key" "private.pem"
+    "postman_collection.json" "postman-environment.json" "environment.json"
+    ".git/config" ".git/HEAD" ".svn/entries" ".hg/hgrc"
+    "phpinfo.php" "info.php" "test.php" "debug.php"
+    "backup.sql" "dump.sql" "database.sql" "db.sql" "backup.zip"
+    "sitemap.xml" "robots.txt" "crossdomain.xml" "clientaccesspolicy.xml"
+    "swagger.json" "openapi.json" "api-docs.json"
+  )
+
+  for target in "${targets[@]}"; do
+    [[ -z "$target" ]] && continue
+    for path in "${secret_paths[@]}"; do
+      local url="https://${target}/${path}"
+      local out_file="${ENV_PATH}/$(echo "${target}_${path}" | tr '/' '_' | cut -c1-200)"
+      [[ -f "$out_file" ]] && continue
+      local code
+      code=$(curl -s -o "$out_file" -w '%{http_code}' --max-time 8 -k "$url" 2>/dev/null)
+      if [[ "$code" == "200" ]] && [[ -s "$out_file" ]]; then
+        # Sanity-check: not just an HTML 200 (login redirect / error page)
+        local ct
+        ct=$(curl -sI --max-time 5 -k "$url" 2>/dev/null | grep -i '^content-type:' | head -1)
+        if echo "$ct" | grep -qi 'text/html' && ! echo "$path" | grep -qiE '\.(php|html?)$'; then
+          rm -f "$out_file"; continue
+        fi
+        printf '[EXPOSED:%s] [SOURCE: %s] %s\n' "$code" "$target" "$url" | anew "$EXPOSURE_OUT" || true
+        warn "⚠  Exposed file: ${url} (host: ${target})"
+      else
+        rm -f "$out_file" 2>/dev/null
+      fi
+    done
+  done
+
+  # ── 3. Deep hardcoded secret scanning across JS + fetched content ────────
+  # Patterns sourced from: trufflehog, gitleaks, real BB reports
+  info "Scanning all collected JS files for hardcoded secrets..."
+  local JS_DIR="${JS_ANALYSIS_PATH}"
+  local ENV_DIR="$ENV_PATH"
+  [[ -d "$JS_DIR" ]] || { warn "No JS analysis dir found — run --js first."; }
+
+  # Combined scan across JS files and downloaded env/config files
+  local scan_dirs=()
+  [[ -d "$JS_DIR" ]]  && scan_dirs+=("$JS_DIR")
+  [[ -d "$ENV_DIR" ]] && scan_dirs+=("$ENV_DIR")
+
+  if [[ ${#scan_dirs[@]} -gt 0 ]]; then
+    # Run gitleaks if available (fastest, most accurate)
+    if command -v gitleaks &>/dev/null; then
+      info "Running gitleaks on collected files..."
+      gitleaks detect --source "${scan_dirs[0]}" \
+        --report-path "${SECRETS_PATH}/gitleaks-report.json" \
+        --report-format json --no-git -q 2>/dev/null || true
+      [[ ${#scan_dirs[@]} -gt 1 ]] && \
+        gitleaks detect --source "${scan_dirs[1]}" \
+          --report-path "${SECRETS_PATH}/gitleaks-env-report.json" \
+          --report-format json --no-git -q 2>/dev/null || true
+    fi
+
+    # Also run trufflehog if available
+    if command -v trufflehog &>/dev/null; then
+      info "Running trufflehog on collected files..."
+      trufflehog filesystem "${scan_dirs[@]}" \
+        --json 2>/dev/null \
+        | anew "${SECRETS_PATH}/trufflehog-results.json" || true
+    fi
+
+    # Regex patterns with source attribution: [TYPE] [SOURCE: file:line] match
+    _scan_pattern() {
+      local tag="$1" pat="$2"
+      grep -rohnP "$pat" "${scan_dirs[@]}" 2>/dev/null \
+        | while IFS='' read -r line; do
+            local fpath lnum match
+            fpath=$(echo "$line" | cut -d: -f1)
+            lnum=$(echo "$line"  | cut -d: -f2)
+            match=$(echo "$line" | cut -d: -f3-)
+            printf '[%s] [SOURCE: %s:%s] %s\n' "$tag" "$fpath" "$lnum" "$match"
+          done \
+        | anew "$KEYS_OUT" || true
+    }
+
+    info "Running 40+ regex secret patterns with source attribution..."
+    # AWS
+    _scan_pattern "AWS-ACCESS-KEY"    'AKIA[0-9A-Z]{16}'
+    _scan_pattern "AWS-SECRET"        '(?i)(aws_secret_access_key|aws_secret)\s*[=:]\s*["\x27]?[A-Za-z0-9/+=]{40}["\x27]?'
+    _scan_pattern "AWS-SESSION-TOKEN" 'AQoD[A-Za-z0-9/+]{100,}'
+    _scan_pattern "AMAZON-MWS"        'amzn\.mws\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    # GCP / Azure
+    _scan_pattern "GCP-API-KEY"       'AIza[0-9A-Za-z_-]{35}'
+    _scan_pattern "GCP-OAUTH-TOKEN"   'ya29\.[0-9A-Za-z\-_]+'
+    _scan_pattern "GCP-SVC-ACCOUNT"   '"type"\s*:\s*"service_account"'
+    _scan_pattern "AZURE-CONN-STR"    'DefaultEndpointsProtocol=https;AccountName=[^;]+;AccountKey=[A-Za-z0-9+/=]+'
+    # Source control
+    _scan_pattern "GITHUB-TOKEN"      'ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{82}|gho_[0-9A-Za-z]{36}|ghs_[0-9A-Za-z]{36}|ghr_[0-9A-Za-z]{36}'
+    _scan_pattern "GITLAB-TOKEN"      'glpat-[0-9A-Za-z\-_]{20}'
+    # Communication
+    _scan_pattern "SLACK-TOKEN"       'xox[baprs]-[0-9A-Za-z]{10,48}'
+    _scan_pattern "SLACK-WEBHOOK"     'https://hooks\.slack\.com/services/[A-Z0-9]+/[A-Z0-9]+/[A-Za-z0-9]+'
+    _scan_pattern "DISCORD-WEBHOOK"   'https://discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+'
+    _scan_pattern "TELEGRAM-BOT"      '[0-9]{8,10}:[A-Za-z0-9_-]{35}'
+    # Payments
+    _scan_pattern "STRIPE-LIVE"       'sk_live_[0-9a-zA-Z]{24}|pk_live_[0-9a-zA-Z]{24}|rk_live_[0-9a-zA-Z]{24}'
+    _scan_pattern "STRIPE-TEST"       'sk_test_[0-9a-zA-Z]{24}|pk_test_[0-9a-zA-Z]{24}'
+    _scan_pattern "SQUARE"            'sq0atp-[0-9A-Za-z\-_]{22}|sq0csp-[0-9A-Za-z\-_]{43}|EAAA[0-9A-Za-z]{60}'
+    _scan_pattern "PAYPAL-BRAINTREE"  'access_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}'
+    _scan_pattern "RAZORPAY"          'rzp_(live|test)_[A-Za-z0-9]{14}'
+    # Email / SMS
+    _scan_pattern "SENDGRID"          'SG\.[0-9A-Za-z\-_]{22}\.[0-9A-Za-z\-_]{43}'
+    _scan_pattern "MAILGUN"           'key-[0-9a-zA-Z]{32}'
+    _scan_pattern "MAILCHIMP"         '[0-9a-f]{32}-us[0-9]{1,2}'
+    _scan_pattern "TWILIO"            'AC[0-9a-fA-F]{32}|SK[0-9a-fA-F]{32}'
+    # Social
+    _scan_pattern "FACEBOOK-TOKEN"    'EAACEdEose0cBA[0-9A-Za-z]+|EAAG[A-Za-z0-9]+'
+    _scan_pattern "TWITTER-KEY"       'AAPAA[A-Za-z0-9]{40}'
+    # AI / ML
+    _scan_pattern "OPENAI-KEY"        'sk-[A-Za-z0-9]{48}|sk-proj-[A-Za-z0-9_-]{80,}'
+    _scan_pattern "ANTHROPIC-KEY"     'sk-ant-[A-Za-z0-9_-]{80,}'
+    _scan_pattern "HUGGINGFACE"       'hf_[A-Za-z0-9]{37}'
+    # Auth / Tokens
+    _scan_pattern "JWT"               'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    _scan_pattern "PRIVATE-KEY"       '-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'
+    _scan_pattern "BEARER-TOKEN"      '(?i)bearer\s+[A-Za-z0-9\-._~+/]{20,}'
+    # Firebase / GCM
+    _scan_pattern "FIREBASE"          '(?i)(firebase|firestore)[^=\n]{0,40}[=:]\s*["\x27][A-Za-z0-9_-]{20,}["\x27]'
+    _scan_pattern "FCM-SERVER-KEY"    'AAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}'
+    # Database URIs (highest severity)
+    _scan_pattern "MONGODB-URI"       'mongodb(\+srv)?://[^@\s"]+:[^@\s"]+@[^/\s"]+'
+    _scan_pattern "DB-URI"            'postgres(ql)?://[^@\s"]+:[^@\s"]+@[^/\s"]+|mysql://[^@\s"]+:[^@\s"]+@[^/\s"]+'
+    _scan_pattern "REDIS-URI"         'redis(s)?://[^@\s"]*:[^@\s"]+@[^/\s"]+'
+    _scan_pattern "AMQP-URI"          'amqps?://[^@\s"]+:[^@\s"]+@[^/\s"]+'
+    _scan_pattern "ELASTICSEARCH-URI" 'https?://[^@\s"]+:[^@\s"]+@[^/\s"]*:9200'
+    # Generic / catch-all
+    _scan_pattern "GENERIC-SECRET"    '(?i)(password|passwd|pwd|secret|api_key|apikey|client_secret|access_token|auth_token|private_key|encryption_key|db_pass|database_password|mysql_pass|mongo_pass)\s*[=:]\s*["\x27][^"\x27\s]{8,}["\x27]'
+    _scan_pattern "UUID-SECRET"       '(?=.*(?:api|key|secret|token|client))[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+    unset -f _scan_pattern
+  fi
+
+  # ── 4. Probe cloud metadata endpoints via SSRF indicators in JS ──────────
+  info "Checking for internal/metadata endpoint references in JS..."
+  local META_OUT="${SECRETS_PATH}/metadata-references.txt"
+  if [[ ${#scan_dirs[@]} -gt 0 ]]; then
+    grep -rohE \
+      '169\.254\.169\.254|metadata\.google\.internal|169\.254\.170\.2|fd00:ec2::254' \
+      "${scan_dirs[@]}" 2>/dev/null \
+      | anew "$META_OUT" || true
+  fi
+
+  # ── 5. OAuth / OIDC client secret leakage in JS ──────────────────────────
+  info "Scanning for OAuth client_id / client_secret leakage..."
+  local OAUTH_OUT="${SECRETS_PATH}/oauth-leaks.txt"
+  if [[ ${#scan_dirs[@]} -gt 0 ]]; then
+    grep -rohnP 'client_id\s*[=:]\s*["\x27][A-Za-z0-9._-]{8,}["\x27]' \
+      "${scan_dirs[@]}" 2>/dev/null | anew "$OAUTH_OUT" || true
+    grep -rohnP 'client_secret\s*[=:]\s*["\x27][A-Za-z0-9._-]{8,}["\x27]' \
+      "${scan_dirs[@]}" 2>/dev/null | anew "$OAUTH_OUT" || true
+    grep -rohnP 'redirect_uri\s*[=:]\s*["\x27]https?://[^"\x27]+["\x27]' \
+      "${scan_dirs[@]}" 2>/dev/null | anew "$OAUTH_OUT" || true
+  fi
+
+  # ── 6. Internal IP / hostname leakage in JS responses ───────────────────
+  info "Looking for internal IP / hostname leakage in JS..."
+  local INTERNAL_OUT="${SECRETS_PATH}/internal-ips.txt"
+  if [[ ${#scan_dirs[@]} -gt 0 ]]; then
+    grep -rohE \
+      '(^|[^0-9])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})([^0-9]|$)' \
+      "${scan_dirs[@]}" 2>/dev/null \
+      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' \
+      | sort -u | anew "$INTERNAL_OUT" || true
+    grep -rohE '[a-z0-9-]+\.(internal|local|corp|intranet|lan|int|private)\b' \
+      "${scan_dirs[@]}" 2>/dev/null \
+      | sort -u | anew "$INTERNAL_OUT" || true
+  fi
+
+  # ── 7. Postman collection / environment file detection ───────────────────
+  info "Looking for exposed Postman collection URLs..."
+  local POSTMAN_OUT="${SECRETS_PATH}/postman-collections.txt"
+  if [[ ${#scan_dirs[@]} -gt 0 ]]; then
+    grep -rohE \
+      'https://www\.getpostman\.com/collections/[A-Za-z0-9_-]+|https://api\.postman\.com/collections/[A-Za-z0-9_-]+' \
+      "${scan_dirs[@]}" 2>/dev/null \
+      | anew "$POSTMAN_OUT" || true
+  fi
+  # Fetch each discovered postman collection
+  if [[ -s "${POSTMAN_OUT:-}" ]]; then
+    while IFS= read -r pcurl; do
+      [[ -z "$pcurl" ]] && continue
+      local pc_file="${SECRETS_PATH}/postman_$(echo "$pcurl" | md5sum | cut -c1-8).json"
+      curl -s --max-time 10 "$pcurl" -o "$pc_file" 2>/dev/null || true
+      [[ -s "$pc_file" ]] && printf '[POSTMAN-COLLECTION] [SOURCE: web] %s\n' "$pcurl" \
+        | anew "$EXPOSURE_OUT" || true
+    done < "$POSTMAN_OUT"
+  fi
+
+  # ── 8. Build the SUMMARY report ─────────────────────────────────────────
+  {
+    echo "═══════════════════════════════════════════════════════"
+    echo "  Eagle Eye — Secrets & Exposure Summary"
+    printf "  Target : %s\n" "$DOMAIN"
+    printf "  Date   : %s\n" "$(date)"
+    echo "═══════════════════════════════════════════════════════"
+    echo ""
+    local k_count e_count o_count i_count m_count
+    k_count=$(wc -l < "$KEYS_OUT"     2>/dev/null | tr -d ' '); k_count=${k_count:-0}
+    e_count=$(wc -l < "$EXPOSURE_OUT" 2>/dev/null | tr -d ' '); e_count=${e_count:-0}
+    o_count=$(wc -l < "$OAUTH_OUT"    2>/dev/null | tr -d ' '); o_count=${o_count:-0}
+    i_count=$(wc -l < "$INTERNAL_OUT" 2>/dev/null | tr -d ' '); i_count=${i_count:-0}
+    m_count=$(wc -l < "$META_OUT"     2>/dev/null | tr -d ' '); m_count=${m_count:-0}
+    printf "  Hardcoded keys/secrets : %s\n" "$k_count"
+    printf "  Exposed files          : %s\n" "$e_count"
+    printf "  OAuth leaks            : %s\n" "$o_count"
+    printf "  Internal IPs/hosts     : %s\n" "$i_count"
+    printf "  Metadata refs (SSRF?)  : %s\n" "$m_count"
+    printf "  Source maps            : %s\n" "$map_count"
+    echo ""
+    echo "Files:"
+    printf "  %s\n" "$KEYS_OUT" "$EXPOSURE_OUT" "$OAUTH_OUT" \
+                    "$INTERNAL_OUT" "$META_OUT" "$POSTMAN_OUT"
+    echo "═══════════════════════════════════════════════════════"
+  } > "$SUMMARY_OUT"
+
+  cat "$SUMMARY_OUT"
+
+  local total_findings=$((k_count + e_count + o_count + i_count + m_count + map_count))
+  if [[ "$total_findings" -gt 0 ]]; then
+    warn "⚠  Total findings: ${total_findings} — review ${SECRETS_PATH}/"
+  fi
+  success "Secrets scan done → ${SECRETS_PATH}/"
+  set -e  # Restore errexit after this module
+}
+
 module_subjs() {
   section "subjs — Subdomain Discovery via JS"
   local out="${SUB_PATH}/raw"
@@ -2819,6 +3182,7 @@ main() {
     DO_DIR=true; DO_JS=true; DO_AWS=true; DO_GITHUB=true
     DO_APIDOCS=true; DO_DEBUGPARAMS=true; DO_HEADERS=true
     DO_REALTIME=true; DO_JWT=true; DO_KATANA=true; DO_FUZZ=true
+    DO_SECRETS=true
   fi
   if $DO_FULL_EXPLOIT; then
     DO_NUCLEI=true; DO_CHANGEME=true; DO_XSS=true; DO_SSRF=true
@@ -2882,6 +3246,7 @@ main() {
   $DO_JWT         && module_jwt
   $DO_AWS         && module_aws
   $DO_GITHUB      && module_github
+  $DO_SECRETS     && module_secrets
 
   # 6. Vulnerability scanning
   $DO_CORS        && module_cors

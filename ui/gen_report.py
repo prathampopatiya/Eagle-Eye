@@ -330,6 +330,25 @@ def collect(output_dir: Path):
     # ── JS analysis — secrets found in JS files ─────────────────────────
     data["js_secrets"] = read_lines(js_analysis_path / "js-secrets-found.txt")
 
+    # ── Secrets module output (--secrets) ────────────────────────────────
+    secrets_path = d / "secrets"
+    def _parse_sourced(raw_lines):
+        """Parse [TYPE] [SOURCE: x:y] match lines into structured dicts."""
+        out = []
+        for l in raw_lines:
+            m = re.match(r'\[([A-Z0-9_-]+)\]\s*\[SOURCE:\s*([^\]]+)\]\s*(.*)', l)
+            if m:
+                out.append({'type': m.group(1), 'source': m.group(2).strip(), 'match': m.group(3).strip()})
+            else:
+                out.append({'type': 'SECRET', 'source': '', 'match': l})
+        return out
+    data["exposed_secrets"]    = _parse_sourced(read_lines(secrets_path / "hardcoded-keys.txt"))
+    data["exposed_files"]      = _parse_sourced(read_lines(secrets_path / "exposed-files.txt"))
+    data["oauth_leaks"]        = read_lines(secrets_path / "oauth-leaks.txt")
+    data["internal_ips_leak"]  = read_lines(secrets_path / "internal-ips.txt")
+    data["metadata_refs"]      = read_lines(secrets_path / "metadata-references.txt")
+    data["secrets_summary"]    = read_text(secrets_path / "SUMMARY.txt")
+
     # ── JS analysis — words extracted ───────────────────────────────────
     data["js_words"] = read_lines(js_path / "js-words.txt")
 
@@ -579,6 +598,11 @@ def build_stats(data):
         "api_endpoints": len(data["api_endpoints"]),
         "api_categories": api_categories,
         "js_secrets": len(data.get("js_secrets", [])),
+        "exposed_secrets": len(data.get("exposed_secrets", [])),
+        "exposed_files_count": len(data.get("exposed_files", [])),
+        "oauth_leaks": len(data.get("oauth_leaks", [])),
+        "internal_ips_leak": len(data.get("internal_ips_leak", [])),
+        "total_secrets": len(data.get("exposed_secrets", [])) + len(data.get("exposed_files", [])) + len(data.get("js_secrets", [])),
         "linkfinder_entries": len(data.get("linkfinder_output", [])),
         "api_docs": len(data.get("api_docs", [])),
         "graphql_introspection_open": sum(1 for g in data.get("graphql_introspection", []) if g["enabled"]),

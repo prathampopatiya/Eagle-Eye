@@ -902,6 +902,10 @@ body {
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21,15 16,10 5,21"/></svg>
         Screenshots
       </li>
+      <li class="nav-link" data-view="secrets" onclick="fetchSecrets()">
+        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        Exposed Secrets
+      </li>
     </ul>
 
     <!-- Project switcher select bar -->
@@ -1016,7 +1020,7 @@ body {
           <div style="font-size: 13px; display:flex; flex-direction:column; gap:8px; border-top: 1px solid var(--border-color); padding-top:16px;">
             <div style="display:flex; justify-content:space-between;"><span>API Endpoints:</span><span id="val-api" style="font-family:var(--font-mono);">0</span></div>
             <div style="display:flex; justify-content:space-between;"><span>CORS Flaws:</span><span id="val-cors" style="font-family:var(--font-mono);">0</span></div>
-            <div style="display:flex; justify-content:space-between;"><span>Leaked Tokens:</span><span id="val-secrets" style="font-family:var(--font-mono);">0</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>Leaked Tokens:</span><span id="val-secrets" style="font-family:var(--font-mono); cursor:pointer; color:var(--accent-color);" onclick="navToSecrets()" title="Click to view secrets">0</span></div>
             <div style="display:flex; justify-content:space-between;"><span>Sub Takeovers:</span><span id="val-takeover" style="font-family:var(--font-mono);">0</span></div>
           </div>
         </div>
@@ -1256,6 +1260,54 @@ body {
       <div class="gallery-grid" id="screenshotsGrid"></div>
     </div>
 
+    <!-- 9. Exposed Secrets Page -->
+    <div class="view-section" id="view-secrets">
+      <h1 class="page-title">Exposed Secrets &amp; Sensitive Data</h1>
+      <p class="page-description">Hardcoded API keys, credentials, exposed config files, and sensitive endpoints discovered by the --secrets scanner.</p>
+
+      <div class="columns-layout" style="margin-bottom:20px;">
+        <div class="column-card">
+          <div class="card-title">Hardcoded Keys &amp; Credentials</div>
+          <div class="controls-header" style="margin-bottom:12px;">
+            <input type="text" class="search-field" id="secretSearch" placeholder="Filter by type, source, or match..." oninput="filterSecretRows()">
+            <select class="select-field" id="secretTypeFilter" onchange="filterSecretRows()">
+              <option value="">All Types</option>
+            </select>
+          </div>
+          <div class="table-viewport">
+            <table class="data-table">
+              <thead><tr><th>Type</th><th>Source (File:Line)</th><th>Matched Value</th></tr></thead>
+              <tbody id="secretsKeysBody"><tr><td colspan="3" style="text-align:center;padding:20px;color:var(--text-muted);">Loading...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="osint-grid-view">
+        <div class="osint-card">
+          <div class="osint-card-title" style="color:var(--critical);">&#x26A0; Exposed Config Files</div>
+          <ul class="osint-card-items" id="secretsExposedFiles"><li style="color:var(--text-muted);">None found</li></ul>
+        </div>
+        <div class="osint-card">
+          <div class="osint-card-title" style="color:var(--medium);">OAuth / Client ID Leaks</div>
+          <ul class="osint-card-items" id="secretsOauth"><li style="color:var(--text-muted);">None found</li></ul>
+        </div>
+        <div class="osint-card">
+          <div class="osint-card-title" style="color:var(--high);">Internal IP / Host Leakage</div>
+          <ul class="osint-card-items" id="secretsInternal"><li style="color:var(--text-muted);">None found</li></ul>
+        </div>
+        <div class="osint-card">
+          <div class="osint-card-title">Metadata Refs (SSRF?)</div>
+          <ul class="osint-card-items" id="secretsMeta"><li style="color:var(--text-muted);">None found</li></ul>
+        </div>
+      </div>
+
+      <div class="column-card" style="margin-top:20px;">
+        <div class="card-title">Module Summary</div>
+        <pre id="secretsSummaryPre" style="font-family:var(--font-mono);font-size:12px;color:var(--text-muted);white-space:pre-wrap;max-height:300px;overflow-y:auto;">Run --secrets to generate this report.</pre>
+      </div>
+    </div>
+
   </div>
 
   <!-- Lightbox Modal -->
@@ -1376,6 +1428,7 @@ body {
         if (tabAttr === 'ports') fetchPorts();
         if (tabAttr === 'osint') fetchOSINT();
         if (tabAttr === 'screenshots') fetchScreenshots();
+        if (tabAttr === 'secrets') fetchSecrets();
       }
       
       // Close subdomain details drawer
@@ -1968,6 +2021,104 @@ body {
       const img = document.getElementById('lightboxImg');
       box.style.display = 'flex';
       img.src = `${url}?workflow=${encodeURIComponent(activeProject)}`;
+    }
+
+    // ── Secrets View ──────────────────────────────────────────────────────────
+    let secretsData = null;
+    let secretsKeysAll = [];
+
+    function navToSecrets() {
+      document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
+      document.querySelectorAll('.view-section').forEach(v => v.classList.remove('active'));
+      const link = document.querySelector('.nav-link[data-view="secrets"]');
+      if (link) link.classList.add('active');
+      document.getElementById('view-secrets').classList.add('active');
+      fetchSecrets();
+    }
+
+    async function fetchSecrets() {
+      if (!activeProject) return;
+      document.getElementById('secretsKeysBody').innerHTML = `<tr><td colspan="3"><div class="loader"><div class="spinner-icon"></div>Scanning secrets...</div></td></tr>`;
+      try {
+        const res = await fetch(`/api/secrets?workflow=${encodeURIComponent(activeProject)}`);
+        secretsData = await res.json();
+        secretsKeysAll = secretsData.keys || [];
+
+        // Populate type filter
+        const types = [...new Set(secretsKeysAll.map(k => k.type))].sort();
+        const sel = document.getElementById('secretTypeFilter');
+        sel.innerHTML = '<option value="">All Types</option>' +
+          types.map(t => `<option value="${t}">${t}</option>`).join('');
+
+        renderSecretRows(secretsKeysAll);
+
+        // Exposed files
+        const ef = secretsData.exposed || [];
+        const efEl = document.getElementById('secretsExposedFiles');
+        efEl.innerHTML = ef.length === 0
+          ? '<li style="color:var(--text-muted);">None found</li>'
+          : ef.map(f => `<li title="Host: ${f.source}"><span style="color:var(--critical);font-weight:700;">${f.type}</span> <span style="color:var(--text-muted);font-size:11px;">[${f.source}]</span> <a href="${f.url}" target="_blank" style="color:var(--accent-color);">${f.url}</a></li>`).join('');
+
+        // OAuth leaks
+        const oaEl = document.getElementById('secretsOauth');
+        const oa = secretsData.oauth || [];
+        oaEl.innerHTML = oa.length === 0
+          ? '<li style="color:var(--text-muted);">None found</li>'
+          : oa.map(o => `<li style="font-family:var(--font-mono);font-size:11px;word-break:break-all;">${o.match || o.line}</li>`).join('');
+
+        // Internal IPs
+        const inEl = document.getElementById('secretsInternal');
+        const ip = secretsData.internal || [];
+        inEl.innerHTML = ip.length === 0
+          ? '<li style="color:var(--text-muted);">None found</li>'
+          : ip.map(i => `<li style="color:var(--high);font-family:var(--font-mono);">${i.match || i.line}</li>`).join('');
+
+        // Metadata refs
+        const metEl = document.getElementById('secretsMeta');
+        const meta = secretsData.meta || [];
+        metEl.innerHTML = meta.length === 0
+          ? '<li style="color:var(--text-muted);">None found</li>'
+          : meta.map(m => `<li style="color:var(--medium);font-family:var(--font-mono);">${m.match || m.line}</li>`).join('');
+
+        // Summary
+        document.getElementById('secretsSummaryPre').textContent = secretsData.summary || 'No summary generated yet. Run --secrets.';
+      } catch(err) {
+        document.getElementById('secretsKeysBody').innerHTML = `<tr><td colspan="3" style="color:var(--critical);padding:20px;text-align:center;">Failed to load secrets data.</td></tr>`;
+      }
+    }
+
+    function renderSecretRows(data) {
+      const body = document.getElementById('secretsKeysBody');
+      if (!data || data.length === 0) {
+        body.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:20px;color:var(--text-muted);">No hardcoded secrets found. Run --secrets to scan.</td></tr>`;
+        return;
+      }
+      // Severity color by type
+      const highRisk = ['AWS-ACCESS-KEY','AWS-SECRET','STRIPE-LIVE','PRIVATE-KEY','GITHUB-TOKEN','MONGODB-URI','DB-URI','REDIS-URI','AMQP-URI','OPENAI-KEY','ANTHROPIC-KEY'];
+      body.innerHTML = data.map(k => {
+        const isHigh = highRisk.includes(k.type);
+        const typeColor = isHigh ? 'var(--critical)' : 'var(--medium)';
+        const srcShort = k.source ? k.source.split('/').slice(-2).join('/') : '—';
+        const matchTrunc = (k.match || '').substring(0, 120);
+        return `<tr title="${k.source}">
+          <td><span style="font-weight:700;color:${typeColor};font-family:var(--font-mono);font-size:11px;">${k.type}</span></td>
+          <td style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${k.source}">${srcShort}</td>
+          <td style="font-family:var(--font-mono);font-size:11.5px;max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${k.match}">${matchTrunc}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function filterSecretRows() {
+      const q = document.getElementById('secretSearch').value.toLowerCase();
+      const t = document.getElementById('secretTypeFilter').value;
+      const filtered = secretsKeysAll.filter(k => {
+        const matchesQ = !q || (k.type||'').toLowerCase().includes(q) ||
+                         (k.source||'').toLowerCase().includes(q) ||
+                         (k.match||'').toLowerCase().includes(q);
+        const matchesT = !t || k.type === t;
+        return matchesQ && matchesT;
+      });
+      renderSecretRows(filtered);
     }
 
     window.addEventListener('load', () => {
