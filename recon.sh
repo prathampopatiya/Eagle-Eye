@@ -82,8 +82,7 @@ WL_AWS="${AWS_WL}"
 WL_GITHUB="${GITHUB_WL}"
 
 SHODAN_API_KEY=""
-CENSYS_API_ID=""
-CENSYS_API_SECRET=""
+CENSYS_PAT=""
 GITHUB_TOKEN=""
 BURP_COLLAB=""
 
@@ -545,15 +544,13 @@ collect_credentials() {
   fi
 
   if $need_censys; then
-    prompt_secret CENSYS_API_ID \
-      "Censys API ID   (https://search.censys.io/account/api)"
-    prompt_secret CENSYS_API_SECRET \
-      "Censys API Secret"
-    if [[ -z "$CENSYS_API_ID" || -z "$CENSYS_API_SECRET" ]]; then
-      warn "Censys creds skipped — Censys modules will be disabled."
+    prompt_secret CENSYS_PAT \
+      "Censys Personal Access Token  (https://accounts.censys.io/settings/personal-access-tokens)"
+    if [[ -z "$CENSYS_PAT" ]]; then
+      warn "Censys PAT skipped — Censys modules will be disabled."
       DO_CENSYS=false
     else
-      success "Censys creds accepted."
+      success "Censys PAT accepted."
     fi
   fi
 
@@ -788,108 +785,161 @@ module_shodan() {
 module_censys() {
   section "Censys Intelligence"
 
-  if [[ -z "$CENSYS_API_ID" || -z "$CENSYS_API_SECRET" ]]; then
-    warn "No Censys creds — skipping."; return
+  if [[ -z "$CENSYS_PAT" ]]; then
+    warn "No Censys Personal Access Token -- skipping."; return
   fi
 
-  local AUTH
-  AUTH="$(echo -n "${CENSYS_API_ID}:${CENSYS_API_SECRET}" | base64 -w0)"
+  # Censys Platform API v3
+  # Docs:  https://docs.censys.com/reference/get-started
+  # Auth:  Authorization: Bearer <PAT>
+  #
+  # FREE-TIER REALITY (confirmed via live API testing):
+  #   POST /v3/global/search/query      -> 403 Forbidden (requires paid plan + Org ID)
+  #   GET  /v3/global/asset/host/{ip}   -> works for all accounts
+  #
+  # Strategy: seed IPs from DNS resolution + crt.sh, then enrich each IP
+  # via the free host-lookup endpoint to pull dns.names (subdomains),
+  # open ports, service banners, and software fingerprints.
+  local CENSYS_BASE="https://api.platform.censys.io/v3/global"
+  local CENSYS_AUTH="Authorization: Bearer ${CENSYS_PAT}"
 
-  # ── Certificate search — find subdomains via cert SANs ───────────────────
-  info "Censys: searching certificates for *.${ROOT_DOMAIN}..."
-  local CERT_OUT="${CENSYS_OUT}/certificates.json"
+  # -- Step 1: Seed IPs from DNS resolution + crt.sh -----------------------
+  info "Censys: seeding IPs via DNS resolution and crt.sh..."
+  local seed_ips_file="${CENSYS_OUT}/seed-ips.txt"
+  : > "$seed_ips_file"
 
-  curl -s -X POST "https://search.censys.io/api/v2/certificates/search" \
-    -H "Authorization: Basic ${AUTH}" \
-    -H "Content-Type: application/json" \
-    -d "{\"q\": \"parsed.names: ${ROOT_DOMAIN}\", \"per_page\": 100, \"fields\": [\"parsed.names\", \"parsed.subject_dn\", \"parsed.issuer.organization\"]}" \
-    -o "$CERT_OUT" 2>/dev/null || true
+  # Resolve subdomains already known
+  if [[ -s "$FINAL_SUBS" ]]; then
+    while IFS= read -r sub; do
+      [[ -z "$sub" ]] && continue
+      dig +short "$sub" A 2>/dev/null \
+        | grep -oE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' \
+        | anew "$seed_ips_file" || true
+    done < "$FINAL_SUBS"
+  fi
 
-  if [[ -s "$CERT_OUT" ]]; then
-    info "Extracting subdomains from certificates..."
-    jq -r '.result.hits[]?.parsed?.names[]? // empty' "$CERT_OUT" 2>/dev/null \
+  # Extra names from crt.sh, then resolve
+  curl -s "https://crt.sh/?q=%.${ROOT_DOMAIN}&output=json" 2>/dev/null \
+    | jq -r '.[].name_value' 2>/dev/null \
+    | sed 's/\*\.//' | grep -v '\*' | sort -u \
+    | while IFS= read -r name; do
+        dig +short "$name" A 2>/dev/null \
+          | grep -oE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+      done \
+    | sort -u | anew "$seed_ips_file" || true
+
+  # Merge seeds into global IP list
+  [[ -s "$seed_ips_file" ]] && sort -u "$seed_ips_file" | anew "$FINAL_IPS" || true
+  local seed_count
+  seed_count=$(wc -l < "$seed_ips_file" 2>/dev/null | tr -d ' ')
+  info "Censys: ${seed_count} IPs seeded for enrichment."
+
+  # -- Step 2: Per-IP enrichment -- GET /v3/global/asset/host/{ip} ---------
+  # Free for all users. Verified response schema:
+  #   result.resource.ip
+  #   result.resource.dns.names[]              <- all hostnames seen on this IP
+  #   result.resource.dns.reverse_dns.names[]
+  #   result.resource.services[].{port, transport_protocol, protocol}
+  #   result.resource.services[].software[].product
+  #   result.resource.services[].endpoints[].http.{status_code, uri}
+  if [[ ! -s "$FINAL_IPS" ]]; then
+    warn "Censys: no IPs to enrich -- run subdomain enum (--brt) or --shodan first."
+    return
+  fi
+
+  info "Censys v3: enriching IPs via GET /asset/host/{ip}..."
+  local host_detail_dir="${CENSYS_OUT}/hosts"
+  mkdir -p "$host_detail_dir"
+
+  local count=0
+  while IFS= read -r ip; do
+    [[ -z "$ip" ]] && continue
+    [[ $count -ge 50 ]] && { info "Censys: 50 IP limit reached."; break; }
+    local ip_file="${host_detail_dir}/${ip}.json"
+
+    if [[ -f "$ip_file" ]]; then
+      skip "$ip (censys cached)"
+      ((count++)); continue
+    fi
+
+    curl -s "${CENSYS_BASE}/asset/host/${ip}" \
+      -H "${CENSYS_AUTH}" \
+      -o "$ip_file" 2>/dev/null || true
+    sleep 0.3  # respect rate limits
+
+    if [[ ! -s "$ip_file" ]]; then
+      ((count++)); continue
+    fi
+
+    local rec_ip
+    rec_ip=$(jq -r '.result.resource.ip // empty' "$ip_file" 2>/dev/null)
+    if [[ -z "$rec_ip" ]]; then
+      warn "  Censys ${ip}: $(jq -r '.detail // .title // "no data"' "$ip_file" 2>/dev/null)"
+      ((count++)); continue
+    fi
+
+    info "  Censys enriched: ${ip}"
+
+    # dns.names: primary subdomain source (all hostnames Censys observed on this IP)
+    jq -r '.result.resource.dns.names[]? // empty' \
+      "$ip_file" 2>/dev/null \
       | grep -F ".${ROOT_DOMAIN}" \
       | sed 's/^\*\.//' \
       | sort -u | anew "$FINAL_SUBS" || true
 
-    local cert_sub_count
-    cert_sub_count=$(jq '.result.total // 0' "$CERT_OUT" 2>/dev/null || echo 0)
-    success "Censys certs: ${cert_sub_count} certificate records."
-  fi
-
-  # ── Host search — IPs and open ports ─────────────────────────────────────
-  info "Censys: searching hosts for domain ${ROOT_DOMAIN}..."
-  local HOST_OUT="${CENSYS_OUT}/hosts.json"
-
-  curl -s -X POST "https://search.censys.io/api/v2/hosts/search" \
-    -H "Authorization: Basic ${AUTH}" \
-    -H "Content-Type: application/json" \
-    -d "{\"q\": \"dns.reverse_dns.reverse_dns: ${ROOT_DOMAIN}\", \"per_page\": 100, \"fields\": [\"ip\", \"services.port\", \"services.service_name\", \"services.transport_protocol\", \"dns.reverse_dns.reverse_dns\"]}" \
-    -o "$HOST_OUT" 2>/dev/null || true
-
-  if [[ -s "$HOST_OUT" ]]; then
-    # Extract IPs
-    jq -r '.result.hits[]?.ip // empty' "$HOST_OUT" 2>/dev/null \
-      | sort -u | anew "$FINAL_IPS" || true
-
-    # Extract open ports with service names
-    jq -r '.result.hits[]? | .ip as $ip | .services[]? | "\($ip):\(.port)/\(.transport_protocol) \(.service_name)"' \
-      "$HOST_OUT" 2>/dev/null \
-      | sort -u | anew "${CENSYS_OUT}/open-ports.txt" || true
-
-    # Extract hostnames
-    jq -r '.result.hits[]?.dns?.reverse_dns?.reverse_dns[]? // empty' "$HOST_OUT" 2>/dev/null \
+    # reverse_dns names as secondary source
+    jq -r '.result.resource.dns.reverse_dns.names[]? // empty' \
+      "$ip_file" 2>/dev/null \
+      | grep -F ".${ROOT_DOMAIN}" \
+      | sed 's/^\*\.//' \
       | sort -u | anew "$FINAL_SUBS" || true
 
-    local host_count
-    host_count=$(jq '.result.total // 0' "$HOST_OUT" 2>/dev/null || echo 0)
-    success "Censys hosts: ${host_count} host records."
-  fi
+    # Services: port/protocol/transport
+    jq -r '.result.resource.services[]? | "\(.port)/\(.transport_protocol) \(.protocol)"' \
+      "$ip_file" 2>/dev/null \
+      | sed "s/^/${ip} /" \
+      | anew "${CENSYS_OUT}/services.txt" || true
 
-  # ── View a specific IP for deep service info ──────────────────────────────
-  if [[ -s "$FINAL_IPS" ]]; then
-    info "Censys: deep host lookup on discovered IPs..."
-    local host_detail_dir="${CENSYS_OUT}/hosts"
-    mkdir -p "$host_detail_dir"
+    # Open ports in ip:port/proto format (for port merging)
+    jq -r '.result.resource.services[]? | "\(.port)/\(.transport_protocol)"' \
+      "$ip_file" 2>/dev/null \
+      | sed "s/^/${ip}:/" \
+      | anew "${CENSYS_OUT}/open-ports.txt" || true
 
-    local count=0
-    while IFS= read -r ip; do
-      [[ -z "$ip" ]] && continue
-      [[ $count -ge 20 ]] && { info "Censys: first 20 IPs done (rate limit)."; break; }
-      local ip_file="${host_detail_dir}/${ip}.json"
-      [[ -f "$ip_file" ]] && { skip "$ip (censys host)"; ((count++)); continue; }
+    # HTTP info from endpoint scans (v3 has no html_title; use status_code + uri)
+    jq -r '.result.resource.services[]?.endpoints[]?.http | select(. != null) | "\(.status_code) \(.uri // "")"' \
+      "$ip_file" 2>/dev/null \
+      | grep -v '^$' \
+      | sed "s/^/${ip}: /" \
+      | anew "${CENSYS_OUT}/http-info.txt" || true
 
-      curl -s "https://search.censys.io/api/v2/hosts/${ip}" \
-        -H "Authorization: Basic ${AUTH}" \
-        -o "$ip_file" 2>/dev/null || true
+    # Software fingerprints
+    jq -r '.result.resource.services[]?.software[]?.product? // empty | select(length > 0)' \
+      "$ip_file" 2>/dev/null \
+      | sort -u \
+      | sed "s/^/${ip}: /" \
+      | anew "${CENSYS_OUT}/software.txt" || true
 
-      if [[ -s "$ip_file" ]]; then
-        # Services banner
-        jq -r '.result?.services[]? | "\(.port)/\(.transport_protocol) \(.service_name) \(.software[]?.product? // "")"' \
-          "$ip_file" 2>/dev/null \
-          | sed "s/^/${ip} /" \
-          | anew "${CENSYS_OUT}/services.txt" || true
-        # HTTP titles
-        jq -r '.result?.services[]?.http?.response?.html_title? // empty' \
-          "$ip_file" 2>/dev/null \
-          | sed "s/^/${ip}: /" \
-          | anew "${CENSYS_OUT}/http-titles.txt" || true
-      fi
-      ((count++))
-    done < "$FINAL_IPS"
-  fi
+    ((count++))
+  done < "$FINAL_IPS"
 
-  # ── Merge Censys + Shodan port data ──────────────────────────────────────
+  local enriched_subs
+  enriched_subs=$(wc -l < "$FINAL_SUBS" 2>/dev/null | tr -d ' ')
+  success "Censys enrichment: ${count} IPs processed, ${enriched_subs} total subdomains."
+
+  # -- Merge Censys + Shodan port data -------------------------------------
   if [[ -f "${SHODAN_OUT}/open-ports.txt" ]] && [[ -f "${CENSYS_OUT}/open-ports.txt" ]]; then
     info "Merging Shodan + Censys port data..."
     cat "${SHODAN_OUT}/open-ports.txt" "${CENSYS_OUT}/open-ports.txt" 2>/dev/null \
       | sort -u > "${INTEL_PATH}/all-open-ports.txt"
     local total_ports
     total_ports=$(wc -l < "${INTEL_PATH}/all-open-ports.txt" | tr -d ' ')
-    success "Merged intel: ${total_ports} unique IP:port entries → ${INTEL_PATH}/all-open-ports.txt"
+    success "Merged intel: ${total_ports} unique IP:port entries -> ${INTEL_PATH}/all-open-ports.txt"
+  elif [[ -f "${CENSYS_OUT}/open-ports.txt" ]]; then
+    cp "${CENSYS_OUT}/open-ports.txt" "${INTEL_PATH}/all-open-ports.txt" 2>/dev/null || true
   fi
 
-  success "Censys done → ${CENSYS_OUT}/"
+  success "Censys done -> ${CENSYS_OUT}/"
 }
 
 module_ports() {
@@ -913,8 +963,8 @@ module_ports() {
     success "Shodan: ${sh_count} IP:port pairs."
   fi
 
-  # Step 2: Pull ports from Censys if creds are present
-  if [[ -n "$CENSYS_API_ID" && -n "$CENSYS_API_SECRET" ]]; then
+  # Step 2: Pull ports from Censys if PAT is present
+  if [[ -n "$CENSYS_PAT" ]]; then
     info "Pulling port data from Censys (no active scanning)..."
     [[ -f "${CENSYS_OUT}/open-ports.txt" ]] && \
       cat "${CENSYS_OUT}/open-ports.txt" | anew "${PORTSCAN_PATH}/censys-ports.txt" || true
